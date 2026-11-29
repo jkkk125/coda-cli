@@ -1,15 +1,16 @@
+import pfs from 'node:fs/promises'
 import { OpenAI } from 'openai'
 import { getActiveModelConfig } from '../config.ts'
 import { resolveProjectRoot } from '../paths.ts'
-import { consolidateScope, readLastConsolidatedAt, ScopeLockedError } from './consolidate.ts'
+import { consolidateScope, ScopeLockedError } from './consolidate.ts'
 import { appendConsolidationLog } from './log.ts'
 import { listBucketRecords } from './store.ts'
-import { MEMORY_SCOPES, type MemoryScope } from './types.ts'
+import { MEMORY_SCOPES, type MemoryRecord, type MemoryScope } from './types.ts'
 
-/** 盘中（note_saved）触发门槛：同一作用域 inbox 攒够至少 3 条笔记时自动触发后台整理 */
+/** 盘中（note_saved）数量门槛：同一作用域 inbox 攒够至少 3 条笔记时自动触发后台整理 */
 export const AUTO_CONSOLIDATE_MIN_NOTES = 3
-/** 盘中冷却时间兜底：若距上次整理已超过 10 分钟且 inbox 非空，也会触发后台整理 */
-export const AUTO_CONSOLIDATE_COOLDOWN_MS = 10 * 60_000
+/** 盘中（note_saved）最大等待时长：最早一条未整理 inbox 躺满 10 分钟时触发打包整理 */
+export const AUTO_CONSOLIDATE_MAX_AGE_MS = 10 * 60_000
 
 export type ConsolidationTrigger = 'startup' | 'note_saved' | 'manual_bg'
 
@@ -42,17 +43,25 @@ export async function waitForBackgroundConsolidation(): Promise<void> {
   await Promise.allSettled([...activeJobs])
 }
 
+/** 读取单条 inbox 笔记的记录时间戳；若人工手写漏了 created_at，优雅回退到文件 mtime */
+async function getRecordCreatedMs(record: MemoryRecord): Promise<number | null> {
+  const parsed = Date.parse(record.timestamp)
+  if (Number.isFinite(parsed)) return parsed
+  const stat = await pfs.stat(record.path).catch(() => null)
+  return stat ? stat.mtimeMs : null
+}
+
 /**
  * 判断指定作用域在当前触发时机下是否值得启动后台整理：
  * - inbox 为空 → 绝不触发（0 成本）
  * - startup / manual_bg → 只要 inbox >= 1 就触发（启动时顺手清理上次残留，或人工显式请求）
- * - note_saved → 达到条数门槛（>=3）或距上次整理超过冷却时长，避免每记一条就调一次模型
+ * - note_saved → 达到数量门槛（>=3）或最早一条未整理 inbox 已等待超过最大时长（10 分钟）
  */
 export async function shouldAutoConsolidateScope(
   scope: MemoryScope,
   trigger: ConsolidationTrigger,
   projectRoot: string = resolveProjectRoot(),
-  options: { minNotes?: number; cooldownMs?: number } = {},
+  options: { minNotes?: number; maxAgeMs?: number } = {},
 ): Promise<boolean> {
   const inbox = await listBucketRecords(scope, 'inbox', projectRoot)
   if (inbox.length === 0) return false
@@ -66,9 +75,10 @@ export async function shouldAutoConsolidateScope(
     return true
   }
 
-  const cooldownMs = options.cooldownMs ?? AUTO_CONSOLIDATE_COOLDOWN_MS
-  const lastAt = await readLastConsolidatedAt(scope, projectRoot)
-  if (lastAt !== null && Date.now() - lastAt >= cooldownMs) {
+  // inbox 按文件名时间戳升序排列，inbox[0] 即最早的一条待整理笔记
+  const maxAgeMs = options.maxAgeMs ?? AUTO_CONSOLIDATE_MAX_AGE_MS
+  const oldestMs = await getRecordCreatedMs(inbox[0])
+  if (oldestMs !== null && Date.now() - oldestMs >= maxAgeMs) {
     return true
   }
 
@@ -142,7 +152,7 @@ export function startBackgroundConsolidation(options: {
         }
       }
     } catch (error) {
-      await appendConsolidationLog(`FATAL ${(error as Error).message}`).catch(() => {})
+      await appendConsolidationLog(`FATAL ${(error as Error).message}`).catch(() => { })
     } finally {
       for (const scope of scopesToRun) {
         inFlightScopes.delete(scopeJobKey(scope, projectRoot))
@@ -170,7 +180,7 @@ export async function maybeScheduleBackgroundConsolidation(options: {
   model?: string
   projectRoot?: string
   minNotes?: number
-  cooldownMs?: number
+  maxAgeMs?: number
 }): Promise<ScheduleResult> {
   let client = options.client
   let model = options.model
@@ -195,7 +205,7 @@ export async function maybeScheduleBackgroundConsolidation(options: {
     if (inFlightScopes.has(scopeJobKey(scope, projectRoot))) continue
     const due = await shouldAutoConsolidateScope(scope, options.trigger, projectRoot, {
       minNotes: options.minNotes,
-      cooldownMs: options.cooldownMs,
+      maxAgeMs: options.maxAgeMs,
     })
     if (due) dueScopes.push(scope)
   }

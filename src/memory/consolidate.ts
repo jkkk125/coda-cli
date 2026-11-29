@@ -1,9 +1,7 @@
-import pfs from 'node:fs/promises'
-import path from 'node:path'
 import type { OpenAI } from 'openai'
 import { zodTextFormat } from 'openai/helpers/zod'
 import { z } from 'zod'
-import { getScopeMemoryDir, resolveProjectRoot } from '../paths.ts'
+import { resolveProjectRoot } from '../paths.ts'
 import { ScopeLockedError, withScopeLock } from './lock.ts'
 import {
   archiveInboxFiles,
@@ -26,35 +24,6 @@ import {
 } from './types.ts'
 
 export { ScopeLockedError }
-
-/** 记录作用域最近一次成功整理的时间（侧车状态文件，丢失无副作用，仅用于后台冷却判断） */
-export async function readLastConsolidatedAt(
-  scope: MemoryScope,
-  projectRoot: string = resolveProjectRoot(),
-): Promise<number | null> {
-  const statePath = path.join(getScopeMemoryDir(scope, projectRoot), '.consolidate-state.json')
-  const raw = await pfs.readFile(statePath, 'utf8').catch(() => null)
-  if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw) as { lastConsolidatedAt?: string }
-    if (!parsed.lastConsolidatedAt) return null
-    const ms = Date.parse(parsed.lastConsolidatedAt)
-    return Number.isFinite(ms) ? ms : null
-  } catch {
-    return null
-  }
-}
-
-async function writeLastConsolidatedAt(scope: MemoryScope, projectRoot: string): Promise<void> {
-  const scopeDir = getScopeMemoryDir(scope, projectRoot)
-  await pfs.mkdir(scopeDir, { recursive: true, mode: 0o700 })
-  const statePath = path.join(scopeDir, '.consolidate-state.json')
-  const payload = { lastConsolidatedAt: new Date().toISOString() }
-  await pfs.writeFile(statePath, `${JSON.stringify(payload, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  })
-}
 
 /**
  * 整理器结构化输出 Schema：
@@ -288,10 +257,10 @@ function validateAndNormalizeActions(
 
 /**
  * 整理单个作用域（global 或 project）：
- * 1. 非 dryRun 时先获取作用域互斥锁，防止前台手动整理与后台 worker 并发踩踏；
+ * 1. 非 dryRun 时先获取作用域互斥锁，防止前台手动整理与后台异步整理并发踩踏；
  * 2. 读取当前 inbox 与 entries 快照；inbox 为空则短路跳过（0 token）；
  * 3. 调模型生成结构化整理计划并做本地全量安全校验；
- * 4. 非 dryRun 时原子更新 entries/，全部完成后才将本次快照里的 inbox 文件移入 archive/，并记录最近整理时间。
+ * 4. 非 dryRun 时原子更新 entries/，全部完成后才将本次快照里的 inbox 文件移入 archive/。
  */
 export async function consolidateScope(
   options: ConsolidateScopeOptions,
@@ -382,7 +351,6 @@ export async function consolidateScope(
 
       // 只归档本次快照处理过的 inbox 文件，不误伤整理期间并发新写入的 note
       archivedInboxFiles = await archiveInboxFiles(scope, inboxSnapshotFiles, projectRoot)
-      await writeLastConsolidatedAt(scope, projectRoot)
     }
 
     return {

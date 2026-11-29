@@ -17,7 +17,7 @@ function renderStreamEvent(chunk: OpenAI.Responses.ResponseStreamEvent) {
       break
 
     case 'response.output_item.added':
-      process.stdout.write(styleText('greenBright', `开始构建output数组第 ${chunk.output_index } 位元素，类型为${chunk.item.type}； \n`))
+      process.stdout.write(styleText('greenBright', `开始构建output数组第 ${chunk.output_index} 位元素，类型为${chunk.item.type}； \n`))
       break
 
     case 'response.output_item.done':

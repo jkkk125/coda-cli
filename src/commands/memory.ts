@@ -1,5 +1,7 @@
 import { styleText } from 'node:util'
-import { consolidateMemories } from '../memory/consolidate.ts'
+import { consolidateMemories, ScopeLockedError } from '../memory/consolidate.ts'
+import { getConsolidationLogPath, readRecentConsolidationLogs } from '../memory/log.ts'
+import { maybeScheduleBackgroundConsolidation } from '../memory/scheduler.ts'
 import { listMemories, readMemory } from '../memory/store.ts'
 import {
   MEMORY_BUCKETS,
@@ -74,23 +76,51 @@ async function handleConsolidate(args: string[], ctx: CommandContext): Promise<v
   }
 
   let dryRun = false
+  let background = false
   let targetScope: MemoryScope | undefined
   for (const arg of args) {
     if (arg === '--dry-run') {
       dryRun = true
+    } else if (arg === '--bg') {
+      background = true
     } else if ((MEMORY_SCOPES as readonly string[]).includes(arg)) {
       if (targetScope) {
-        process.stdout.write(styleText('yellowBright', '用法：/memory consolidate [global|project] [--dry-run]\n'))
+        process.stdout.write(styleText('yellowBright', '用法：/memory consolidate [global|project] [--dry-run | --bg]\n'))
         return
       }
       targetScope = arg as MemoryScope
     } else {
-      process.stdout.write(styleText('yellowBright', `未知参数：${arg}。用法：/memory consolidate [global|project] [--dry-run]\n`))
+      process.stdout.write(styleText('yellowBright', `未知参数：${arg}。用法：/memory consolidate [global|project] [--dry-run | --bg]\n`))
       return
     }
   }
 
+  if (dryRun && background) {
+    process.stdout.write(styleText('yellowBright', '--dry-run 与 --bg 不能同时使用\n'))
+    return
+  }
+
   const scopes: MemoryScope[] = targetScope ? [targetScope] : [...MEMORY_SCOPES]
+
+  // 后台非阻塞模式：复用当前 runtime client 在同进程内异步启动后立即返回
+  if (background) {
+    const scheduled = await maybeScheduleBackgroundConsolidation({
+      scopes,
+      trigger: 'manual_bg',
+      client: runtime.client,
+      model: runtime.config.modelId,
+    })
+    if (!scheduled.started) {
+      process.stdout.write(styleText('blueBright', `未触发后台整理：${scheduled.reason ?? 'inbox 为空'}\n`))
+      return
+    }
+    process.stdout.write(styleText(
+      'greenBright',
+      `已在后台异步启动整理（作用域：${scheduled.scopes.join('、')}），可继续对话，稍后用 /memory log 查看结果。\n`,
+    ))
+    return
+  }
+
   process.stdout.write(styleText(
     'blueBright',
     `开始整理长期记忆（作用域：${scopes.join('、')}${dryRun ? '，dry-run 模式' : ''}）...\n`,
@@ -123,13 +153,36 @@ async function handleConsolidate(args: string[], ctx: CommandContext): Promise<v
       }
     }
   } catch (error) {
-    process.stdout.write(styleText('redBright', `记忆整理失败（inbox 原文已完整保留，未丢失）：${(error as Error).message}\n`))
+    if (error instanceof ScopeLockedError) {
+      process.stdout.write(styleText('yellowBright', `${error.message}，可稍后用 /memory log 查看后台整理进度。\n`))
+    } else {
+      process.stdout.write(styleText('redBright', `记忆整理失败（inbox 原文已完整保留，未丢失）：${(error as Error).message}\n`))
+    }
   }
+}
+
+async function handleLog(args: string[]): Promise<void> {
+  const limitArg = args[0]
+  const limit = limitArg ? Number.parseInt(limitArg, 10) : 20
+  if (limitArg && (!Number.isFinite(limit) || limit <= 0)) {
+    process.stdout.write(styleText('yellowBright', '用法：/memory log [显示条数，默认 20]\n'))
+    return
+  }
+
+  const logPath = getConsolidationLogPath()
+  const lines = await readRecentConsolidationLogs(limit)
+  if (lines.length === 0) {
+    process.stdout.write(styleText('blueBright', `暂无后台整理日志（日志文件：${logPath}）\n`))
+    return
+  }
+
+  process.stdout.write(styleText('blueBright', `后台整理日志（最近 ${lines.length} 条，路径：${logPath}）：\n`))
+  process.stdout.write(`${lines.join('\n')}\n`)
 }
 
 export const memoryCommand: SlashCommand = {
   name: '/memory',
-  description: '查看或整理长期记忆（/memory [list | show <scope> <bucket> <file> | consolidate [global|project] [--dry-run]]）',
+  description: '查看、整理长期记忆及后台日志（/memory [list | show | consolidate | log]）',
   execute: async ({ args }, ctx) => {
     const sub = args[0] ?? 'list'
 
@@ -145,7 +198,7 @@ export const memoryCommand: SlashCommand = {
         ...formatBucketLines('正式记忆 entries', listing.project.entries),
         ...formatBucketLines('待整理收件箱 inbox', listing.project.inbox),
         ...(listing.project.archivedCount > 0 ? [`  已归档 archive：${listing.project.archivedCount} 条`] : []),
-        '提示：所有记忆均为明文 Markdown，可用 /memory show <scope> <bucket> <file> 查看全文，或 /memory consolidate [--dry-run] 整理收件箱。',
+        '提示：可用 /memory show <scope> <bucket> <file> 查看全文，/memory consolidate [--dry-run|--bg] 整理收件箱，/memory log 查看后台日志。',
       ]
       process.stdout.write(styleText('blueBright', `${lines.join('\n')}\n`))
       return
@@ -187,9 +240,14 @@ export const memoryCommand: SlashCommand = {
       return
     }
 
+    if (sub === 'log') {
+      await handleLog(args.slice(1))
+      return
+    }
+
     process.stdout.write(styleText(
       'yellowBright',
-      '用法：/memory [list | show <global|project> <entries|inbox> <文件名.md> | consolidate [global|project] [--dry-run]]\n',
+      '用法：/memory [list | show <scope> <bucket> <file> | consolidate [global|project] [--dry-run|--bg] | log [条数]]\n',
     ))
   },
 }

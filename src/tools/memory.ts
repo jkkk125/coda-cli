@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { maybeScheduleBackgroundConsolidation } from '../memory/scheduler.ts'
 import { appendInboxNote, readMemory } from '../memory/store.ts'
 import {
   MEMORY_BUCKETS,
@@ -56,6 +57,12 @@ export const memoryNoteTool = defineFunctionTool({
 
     try {
       const saved = await appendInboxNote({ scope, type, title, content })
+      // 落盘后非阻塞检查是否达到后台整理门槛（如 inbox >= 3 条），同进程异步执行不拖慢主对话
+      const bg = await maybeScheduleBackgroundConsolidation({
+        scopes: [saved.scope],
+        trigger: 'note_saved',
+      }).catch(() => ({ started: false, scopes: [] }))
+
       return [
         '已记入长期记忆收件箱（inbox，待后续整理）：',
         `- scope: ${saved.scope}`,
@@ -63,6 +70,9 @@ export const memoryNoteTool = defineFunctionTool({
         `- title: ${saved.title}`,
         `- file: ${saved.file}`,
         `- path: ${saved.path}`,
+        ...(bg.started
+          ? [`- background: 已在后台异步触发整理（作用域：${bg.scopes.join('、')}，可用 /memory log 查看结果）`]
+          : []),
       ].join('\n')
     } catch (error) {
       return `memory_note 写入失败：${(error as Error).message}`

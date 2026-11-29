@@ -8,6 +8,11 @@ import { renderEvent } from './render.ts'
 import { buildInstructions } from './prompt.ts'
 import { ask } from './loop.ts'
 import { getActiveModelConfig, type ActiveModelConfig } from './config.ts'
+import {
+  hasRunningBackgroundConsolidation,
+  maybeScheduleBackgroundConsolidation,
+  waitForBackgroundConsolidation,
+} from './memory/scheduler.ts'
 import { dispatchCommand } from './commands/index.ts'
 import type { AgentRuntime, CommandContext } from './commands/types.ts'
 
@@ -49,6 +54,18 @@ async function main() {
       'blueBright',
       `当前模型：${runtime.config.alias} (${runtime.config.modelId} @ ${runtime.config.providerName})\n`,
     ))
+    // 启动兜底：同进程异步顺手整理上次残留的 inbox 碎片，不阻塞启动，也不改动当前已冻结的 instructions
+    const startupBg = await maybeScheduleBackgroundConsolidation({
+      trigger: 'startup',
+      client: runtime.client,
+      model: runtime.config.modelId,
+    }).catch(() => null)
+    if (startupBg?.started) {
+      process.stdout.write(styleText(
+        'blueBright',
+        `已在后台异步整理上次残留记忆（${startupBg.scopes.join('、')}），稍后可用 /memory log 查看结果。\n`,
+      ))
+    }
   } else {
     process.stdout.write(styleText(
       'yellowBright',
@@ -111,6 +128,11 @@ async function main() {
       })
     }
   } finally {
+    // 平时退出不新发整理任务（留到下次启动顺手补理）；仅当盘中触发的异步整理恰好在半路时优雅等它收尾
+    if (hasRunningBackgroundConsolidation()) {
+      process.stdout.write(styleText('blueBright', '正在等待进行中的后台记忆整理完成...\n'))
+      await waitForBackgroundConsolidation()
+    }
     await mcp.close()
   }
 }

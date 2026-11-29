@@ -2,7 +2,12 @@ import { styleText } from 'node:util'
 import { consolidateMemories, ScopeLockedError } from '../memory/consolidate.ts'
 import { getConsolidationLogPath, readRecentConsolidationLogs } from '../memory/log.ts'
 import { maybeScheduleBackgroundConsolidation } from '../memory/scheduler.ts'
-import { listMemories, readMemory } from '../memory/store.ts'
+import {
+  deleteMemoryRecord,
+  listMemories,
+  readMemory,
+  searchMemories,
+} from '../memory/store.ts'
 import {
   MEMORY_BUCKETS,
   MEMORY_SCOPES,
@@ -21,7 +26,8 @@ function formatBucketLines(label: string, items: MemoryRecordSummary[]): string[
     `  ${label}（${items.length} 条）：`,
     ...items.map((item) => {
       const desc = item.description ? ` — ${item.description}` : ''
-      return `    - [${item.type}] ${item.title}${desc} (${item.file})`
+      const heat = item.readCount ? `, 读过 ${item.readCount} 次` : ''
+      return `    - [${item.type}] ${item.title}${desc} (${item.file}${heat})`
     }),
   ]
 }
@@ -161,6 +167,65 @@ async function handleConsolidate(args: string[], ctx: CommandContext): Promise<v
   }
 }
 
+async function handleSearch(args: string[]): Promise<void> {
+  const query = args.join(' ').trim()
+  if (!query) {
+    process.stdout.write(styleText('yellowBright', '用法：/memory search <关键词>\n'))
+    return
+  }
+
+  const matches = await searchMemories({ query, limit: 10 })
+  if (matches.length === 0) {
+    process.stdout.write(styleText('blueBright', `未找到匹配 "${query}" 的长期记忆。\n`))
+    return
+  }
+
+  const lines = [
+    `搜索 "${query}" 命中 ${matches.length} 条：`,
+    ...matches.map((item, idx) => {
+      const desc = item.description ? ` — ${item.description}` : ''
+      const heat = item.readCount ? `（读过 ${item.readCount} 次）` : ''
+      const snippet = item.snippet ? `\n    片段：${item.snippet}` : ''
+      return `  ${idx + 1}. [${item.type}] ${item.title}${desc}${heat} → ${item.scope}/${item.bucket}/${item.file}${snippet}`
+    }),
+  ]
+  process.stdout.write(styleText('blueBright', `${lines.join('\n')}\n`))
+}
+
+async function handleRemove(args: string[], ctx: CommandContext): Promise<void> {
+  const [scopeArg, bucketArg, fileArg] = args
+  if (
+    !scopeArg
+    || !bucketArg
+    || !fileArg
+    || !(MEMORY_SCOPES as readonly string[]).includes(scopeArg)
+    || !(MEMORY_BUCKETS as readonly string[]).includes(bucketArg)
+  ) {
+    process.stdout.write(styleText('yellowBright', '用法：/memory rm <global|project> <entries|inbox> <文件名.md>\n'))
+    return
+  }
+
+  try {
+    const deleted = await deleteMemoryRecord({
+      scope: scopeArg as MemoryScope,
+      bucket: bucketArg as MemoryBucket,
+      file: fileArg,
+    })
+    if (!deleted) {
+      process.stdout.write(styleText('yellowBright', `未找到记忆文件：${scopeArg}/${bucketArg}/${fileArg}\n`))
+      return
+    }
+    process.stdout.write(styleText('greenBright', `已删除记忆：${scopeArg}/${bucketArg}/${fileArg}\n`))
+    if (!ctx.getSessionId()) {
+      await ctx.reloadRuntime()
+    } else {
+      process.stdout.write(styleText('blueBright', '为保护当前会话 Prompt Cache，本会话系统提示保持不变，下次启动后生效。\n'))
+    }
+  } catch (error) {
+    process.stdout.write(styleText('redBright', `删除记忆失败：${(error as Error).message}\n`))
+  }
+}
+
 async function handleLog(args: string[]): Promise<void> {
   const limitArg = args[0]
   const limit = limitArg ? Number.parseInt(limitArg, 10) : 20
@@ -182,7 +247,7 @@ async function handleLog(args: string[]): Promise<void> {
 
 export const memoryCommand: SlashCommand = {
   name: '/memory',
-  description: '查看、整理长期记忆及后台日志（/memory [list | show | consolidate | log]）',
+  description: '查看、搜索、删除、整理长期记忆及后台日志（/memory [list|show|search|rm|consolidate|log]）',
   execute: async ({ args }, ctx) => {
     const sub = args[0] ?? 'list'
 
@@ -198,7 +263,7 @@ export const memoryCommand: SlashCommand = {
         ...formatBucketLines('正式记忆 entries', listing.project.entries),
         ...formatBucketLines('待整理收件箱 inbox', listing.project.inbox),
         ...(listing.project.archivedCount > 0 ? [`  已归档 archive：${listing.project.archivedCount} 条`] : []),
-        '提示：可用 /memory show <scope> <bucket> <file> 查看全文，/memory consolidate [--dry-run|--bg] 整理收件箱，/memory log 查看后台日志。',
+        '提示：可用 /memory show|search|rm|consolidate [--dry-run|--bg]|log 管理长期记忆。',
       ]
       process.stdout.write(styleText('blueBright', `${lines.join('\n')}\n`))
       return
@@ -235,6 +300,16 @@ export const memoryCommand: SlashCommand = {
       return
     }
 
+    if (sub === 'search') {
+      await handleSearch(args.slice(1))
+      return
+    }
+
+    if (sub === 'rm') {
+      await handleRemove(args.slice(1), ctx)
+      return
+    }
+
     if (sub === 'consolidate') {
       await handleConsolidate(args.slice(1), ctx)
       return
@@ -247,7 +322,7 @@ export const memoryCommand: SlashCommand = {
 
     process.stdout.write(styleText(
       'yellowBright',
-      '用法：/memory [list | show <scope> <bucket> <file> | consolidate [global|project] [--dry-run|--bg] | log [条数]]\n',
+      '用法：/memory [list | show <scope> <bucket> <file> | search <关键词> | rm <scope> <bucket> <file> | consolidate [global|project] [--dry-run|--bg] | log [条数]]\n',
     ))
   },
 }

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { maybeScheduleBackgroundConsolidation } from '../memory/scheduler.ts'
-import { appendInboxNote, readMemory } from '../memory/store.ts'
+import { recordEntryRead } from '../memory/stats.ts'
+import { appendInboxNote, readMemory, searchMemories } from '../memory/store.ts'
 import {
   MEMORY_BUCKETS,
   MEMORY_SCOPES,
@@ -14,7 +15,7 @@ import { defineFunctionTool } from './types.ts'
 /**
  * 在线写入工具：往对应作用域的 inbox/ 追加一条明文 Markdown 碎片笔记。
  * 只追加不覆盖，也不刷新当前会话的 instructions（保护 Prompt Cache 前缀不失效），
- * 后续由整理器统一完成去重、合并冲突并写入正式 entries/。
+ * 达到门槛后由后台异步整理器完成去重、合并冲突并写入正式 entries/。
  */
 export const memoryNoteTool = defineFunctionTool({
   name: 'memory_note',
@@ -57,7 +58,7 @@ export const memoryNoteTool = defineFunctionTool({
 
     try {
       const saved = await appendInboxNote({ scope, type, title, content })
-      // 落盘后非阻塞检查是否达到后台整理门槛（如 inbox >= 3 条），同进程异步执行不拖慢主对话
+      // 落盘后非阻塞检查是否达到后台整理门槛（inbox >= 3 或最早一条满 10 分钟），同进程异步执行不拖慢主对话
       const bg = await maybeScheduleBackgroundConsolidation({
         scopes: [saved.scope],
         trigger: 'note_saved',
@@ -81,16 +82,16 @@ export const memoryNoteTool = defineFunctionTool({
 })
 
 /**
- * 按需读取工具：对应系统提示中“长期记忆索引”列出的条目，读取完整 Markdown 正文。
- * 采用与 Skills 相同的渐进式披露策略，避免把所有记忆全文塞进 instructions 撑爆上下文。
+ * L2 按需读取工具：根据热层索引或 memory_search 返回的 <scope>/<bucket>/<file> 读取完整正文。
+ * 读取 entries 正式记忆时会把访问热度写入侧车 .stats.json，驱动下次启动的 C 策略（LRU 热层留存）。
  */
 export const memoryReadTool = defineFunctionTool({
   name: 'memory_read',
-  description: '读取一条长期记忆的完整正文。请传入系统提示「长期记忆」索引中列出的 scope、bucket 和 file。',
+  description: '读取一条长期记忆的完整正文。请传入索引或 memory_search 中给出的 scope、bucket 和 file。',
   parameters: z.object({
     scope: z.enum(MEMORY_SCOPES).describe('作用域：global 或 project'),
     bucket: z.enum(MEMORY_BUCKETS).describe('来源桶：entries（已整理）或 inbox（待整理）'),
-    file: z.string().describe('索引里给出的纯文件名，例如 20261128-215012-345-a1b2-prefer-pnpm.md'),
+    file: z.string().describe('纯文件名，例如 prefer-pnpm.md 或 20261128-215012-345-a1b2-prefer-pnpm.md'),
   }),
   execute: async (args) => {
     const scope = args?.scope as MemoryScope | undefined
@@ -112,9 +113,69 @@ export const memoryReadTool = defineFunctionTool({
       if (!record) {
         return `未找到记忆文件：scope=${scope}, bucket=${bucket}, file=${file}`
       }
+      // 仅统计正式 entries 的读取热度，写进独立 .stats.json，不改动 .md 原文
+      if (bucket === 'entries') {
+        await recordEntryRead(scope, record.file).catch(() => {})
+      }
       return record.raw
     } catch (error) {
       return `memory_read 读取失败：${(error as Error).message}`
+    }
+  },
+})
+
+/**
+ * L3 冷层全量检索工具：
+ * 系统提示里的热层索引受预算封顶，超出上限的较冷记忆不会出现在 instructions 中；
+ * 模型可随时调用本工具按关键词搜索磁盘全部 entries 与 inbox，再按需 memory_read 读全文。
+ */
+export const memorySearchTool = defineFunctionTool({
+  name: 'memory_search',
+  description: [
+    '按关键词搜索全量长期记忆（包含未列在系统提示热层索引里的较冷记忆），返回匹配摘要与简短片段预览。',
+    '适用场景：系统提示末尾提示“另有较冷记忆未列出”，或你想确认之前是否记录过某个主题/决策/偏好。',
+    '命中后再调用 memory_read 读取需要的完整正文。',
+  ].join('\n'),
+  parameters: z.object({
+    query: z.string().describe('搜索关键词，支持空格分隔多个词（忽略大小写），例如 "pnpm 迁移" 或 "prompt cache"'),
+    scope: z.enum(MEMORY_SCOPES).nullable().describe('可选作用域过滤：global、project，传 null 表示同时搜索两者'),
+    type: z.enum(MEMORY_TYPES).nullable().describe('可选分类过滤：user / feedback / project / reference，传 null 表示不限'),
+    limit: z.number().nullable().describe('最多返回条数，默认 8，最大 20；传 null 使用默认值'),
+  }),
+  execute: async (args) => {
+    const query = args?.query?.trim() ?? ''
+    if (!query) {
+      return '请提供非空的搜索关键词 query'
+    }
+
+    const scope = args.scope ?? undefined
+    const type = args.type ?? undefined
+    const limit = args.limit ?? undefined
+
+    if (scope && !(MEMORY_SCOPES as readonly string[]).includes(scope)) {
+      return `scope 参数非法，可选值：${MEMORY_SCOPES.join(' / ')}`
+    }
+    if (type && !(MEMORY_TYPES as readonly string[]).includes(type)) {
+      return `type 参数非法，可选值：${MEMORY_TYPES.join(' / ')}`
+    }
+
+    try {
+      const matches = await searchMemories({ query, scope, type, limit })
+      if (matches.length === 0) {
+        return `未找到匹配 "${query}" 的长期记忆。`
+      }
+
+      const lines = [
+        `找到 ${matches.length} 条匹配 "${query}" 的长期记忆（按需调用 memory_read 读取正文）：`,
+        ...matches.map((item, idx) => {
+          const desc = item.description ? ` — ${item.description}` : ''
+          const snippet = item.snippet ? `\n   片段：${item.snippet}` : ''
+          return `${idx + 1}. [${item.type}] ${item.title}${desc} → ${item.scope}/${item.bucket}/${item.file}${snippet}`
+        }),
+      ]
+      return lines.join('\n')
+    } catch (error) {
+      return `memory_search 搜索失败：${(error as Error).message}`
     }
   },
 })

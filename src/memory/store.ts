@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto'
 import pfs from 'node:fs/promises'
 import path from 'node:path'
 import { getScopeMemoryDir, resolveProjectRoot } from '../paths.ts'
+import { readScopeStats, removeEntryStat, type ScopeAccessStats } from './stats.ts'
 import {
+  MEMORY_BUCKETS,
   MEMORY_SCOPES,
   MEMORY_TYPES,
   type AppendInboxNoteInput,
@@ -11,6 +13,7 @@ import {
   type MemoryRecord,
   type MemoryRecordSummary,
   type MemoryScope,
+  type MemorySearchMatch,
   type MemoryType,
   type WriteMemoryEntryInput,
 } from './types.ts'
@@ -19,6 +22,14 @@ const MEMORY_DIR_MODE = 0o700
 const MEMORY_FILE_MODE = 0o600
 const MAX_SLUG_CHARS = 32
 const MAX_ENTRY_SLUG_CHARS = 48
+
+/**
+ * 热层索引硬预算（每个作用域独立封顶）：
+ * 防止长期使用后 instructions 无限膨胀导致 token 暴涨与注意力稀释；
+ * 超出上限的较冷记忆自动沉入冷层，由 memory_search 按需检索。
+ */
+export const MAX_PROMPT_ENTRIES_PER_SCOPE = 20
+export const MAX_PROMPT_INBOX_PER_SCOPE = 5
 
 /** 把 frontmatter 里的单行字段值洗掉换行，防止模型传入多行标题撑坏 YAML 头 */
 function sanitizeSingleLine(value: string): string {
@@ -77,7 +88,7 @@ export function assertSafeFileName(file: string): string {
 
 /**
  * 原子写入：先写同目录临时文件，再用 rename 替换目标路径。
- * 这样以后后台整理并发扫目录时，永远不会读到写了一半的残缺 Markdown 文件。
+ * 这样并发扫目录时，永远不会读到写了一半的残缺 Markdown 文件。
  */
 async function atomicWriteFile(filePath: string, content: string): Promise<void> {
   const tmpPath = `${filePath}.${randomBytes(4).toString('hex')}.tmp`
@@ -85,7 +96,7 @@ async function atomicWriteFile(filePath: string, content: string): Promise<void>
   try {
     await pfs.rename(tmpPath, filePath)
   } catch (error) {
-    await pfs.unlink(tmpPath).catch(() => {})
+    await pfs.unlink(tmpPath).catch(() => { })
     throw error
   }
 }
@@ -146,7 +157,7 @@ async function ensureScopeDirs(scope: MemoryScope, projectRoot: string): Promise
   return scopeDir
 }
 
-/** 读取某个桶（entries 或 inbox）下的全部完整记录（含正文），供摘要列表与整理器共用 */
+/** 读取某个桶（entries 或 inbox）下的全部完整记录（含正文），供摘要列表、整理器与检索共用 */
 export async function listBucketRecords(
   scope: MemoryScope,
   bucket: MemoryBucket,
@@ -186,8 +197,9 @@ export async function listBucketRecords(
   return records.filter((item): item is MemoryRecord => item !== null)
 }
 
-/** 去掉完整正文，转成轻量摘要 */
-function toSummary(record: MemoryRecord): MemoryRecordSummary {
+/** 去掉完整正文，转成轻量摘要（entries 顺带合并 .stats.json 里的访问热度） */
+function toSummary(record: MemoryRecord, stats?: ScopeAccessStats): MemoryRecordSummary {
+  const stat = record.bucket === 'entries' ? stats?.[record.file] : undefined
   return {
     scope: record.scope,
     bucket: record.bucket,
@@ -197,6 +209,7 @@ function toSummary(record: MemoryRecord): MemoryRecordSummary {
     title: record.title,
     description: record.description,
     timestamp: record.timestamp,
+    ...(stat ? { readCount: stat.readCount, lastReadAt: stat.lastReadAt } : {}),
   }
 }
 
@@ -209,7 +222,7 @@ async function countArchivedNotes(scope: MemoryScope, projectRoot: string): Prom
 
 /**
  * 在线通道写入入口：往对应作用域的 inbox/ 追加一条明文 Markdown 碎片笔记。
- * 只追加新文件、绝不改写旧文件或 entries/，保证在线写入快且与未来后台整理无写冲突。
+ * 只追加新文件、绝不改写旧文件或 entries/，保证在线写入快且与后台整理无写冲突。
  */
 export async function appendInboxNote(input: AppendInboxNoteInput): Promise<MemoryRecordSummary> {
   if (!(MEMORY_SCOPES as readonly string[]).includes(input.scope)) {
@@ -313,22 +326,40 @@ export async function writeMemoryEntry(input: WriteMemoryEntryInput): Promise<Me
   }
 }
 
+/** 删除指定作用域和桶（entries 或 inbox）下的一条记忆；删除 entries 时同步清理 .stats.json */
+export async function deleteMemoryRecord(params: {
+  scope: MemoryScope
+  bucket: MemoryBucket
+  file: string
+  projectRoot?: string
+}): Promise<boolean> {
+  const safeFile = assertSafeFileName(params.file)
+  const projectRoot = params.projectRoot ?? resolveProjectRoot()
+  const fullPath = path.join(getScopeMemoryDir(params.scope, projectRoot), params.bucket, safeFile)
+  try {
+    await pfs.unlink(fullPath)
+    if (params.bucket === 'entries') {
+      await removeEntryStat(params.scope, safeFile, projectRoot).catch(() => { })
+    }
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
 /** 整理器删除入口：安全删除 entries/ 下指定的过时或已被合并的正式记忆 */
 export async function deleteMemoryEntry(params: {
   scope: MemoryScope
   file: string
   projectRoot?: string
 }): Promise<boolean> {
-  const safeFile = assertSafeFileName(params.file)
-  const projectRoot = params.projectRoot ?? resolveProjectRoot()
-  const fullPath = path.join(getScopeMemoryDir(params.scope, projectRoot), 'entries', safeFile)
-  try {
-    await pfs.unlink(fullPath)
-    return true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-    throw error
-  }
+  return deleteMemoryRecord({
+    scope: params.scope,
+    bucket: 'entries',
+    file: params.file,
+    projectRoot: params.projectRoot,
+  })
 }
 
 /**
@@ -360,7 +391,7 @@ export async function archiveInboxFiles(
   return archived
 }
 
-/** 列出当前生效的 global + project 全部记忆摘要（按 entries / inbox 分组） */
+/** 列出当前生效的 global + project 全部记忆摘要（按 entries / inbox 分组，并附带访问热度） */
 export async function listMemories(projectRoot: string = resolveProjectRoot()): Promise<MemoryListing> {
   const globalDir = getScopeMemoryDir('global', projectRoot)
   const projectDir = getScopeMemoryDir('project', projectRoot)
@@ -369,16 +400,20 @@ export async function listMemories(projectRoot: string = resolveProjectRoot()): 
     globalEntries,
     globalInbox,
     globalArchivedCount,
+    globalStats,
     projectEntries,
     projectInbox,
     projectArchivedCount,
+    projectStats,
   ] = await Promise.all([
     listBucketRecords('global', 'entries', projectRoot),
     listBucketRecords('global', 'inbox', projectRoot),
     countArchivedNotes('global', projectRoot),
+    readScopeStats('global', projectRoot),
     listBucketRecords('project', 'entries', projectRoot),
     listBucketRecords('project', 'inbox', projectRoot),
     countArchivedNotes('project', projectRoot),
+    readScopeStats('project', projectRoot),
   ])
 
   return {
@@ -386,13 +421,13 @@ export async function listMemories(projectRoot: string = resolveProjectRoot()): 
     globalDir,
     projectDir,
     global: {
-      entries: globalEntries.map(toSummary),
-      inbox: globalInbox.map(toSummary),
+      entries: globalEntries.map((r) => toSummary(r, globalStats)),
+      inbox: globalInbox.map((r) => toSummary(r)),
       archivedCount: globalArchivedCount,
     },
     project: {
-      entries: projectEntries.map(toSummary),
-      inbox: projectInbox.map(toSummary),
+      entries: projectEntries.map((r) => toSummary(r, projectStats)),
+      inbox: projectInbox.map((r) => toSummary(r)),
       archivedCount: projectArchivedCount,
     },
   }
@@ -433,31 +468,205 @@ export async function readMemory(params: {
 }
 
 /**
- * 生成注入系统提示（instructions）的极简记忆索引：
- * 只列出元信息（scope / bucket / type / title / file），不塞入正文，
- * 与 Skills 的渐进式披露一致；同时把尚未整理的 inbox 标上 [待整理] 纳入索引，
- * 让新会话在整理器运行前也能做到“读己之写”。
+ * B + C 混合排序（决定哪些正式记忆留在热层 instructions，哪些沉入冷层）：
+ * - B（类型优先级保底）：feedback（行为红线）与 user（长期偏好）属于 tier 0，
+ *   优先占热层名额，防止重要底线被大量 project / reference 挤出；
+ * - C（最近活跃度 LRU）：同 tier 内统一按 `max(lastReadAt, updated_at)` 降序，
+ *   这样刚写入的新记忆不会被半年前只读过一次的僵尸记忆挤进冷层（避免冷启动死循环），
+ *   同时刚被 memory_read 读过的老记忆也能立刻复活浮回热层；同活跃时间再比 readCount。
+ */
+function parseIsoMs(iso: string | undefined): number {
+  if (!iso) return 0
+  const ms = Date.parse(iso)
+  return Number.isFinite(ms) ? ms : 0
+}
+
+function getPromptPriorityTier(type: MemoryType): number {
+  return type === 'feedback' || type === 'user' ? 0 : 1
+}
+
+export function rankEntriesForPrompt(entries: MemoryRecordSummary[]): MemoryRecordSummary[] {
+  return [...entries].sort((a, b) => {
+    // 1. B 策略：高优先级类型保底（feedback / user > project / reference）
+    const tierDiff = getPromptPriorityTier(a.type) - getPromptPriorityTier(b.type)
+    if (tierDiff !== 0) return tierDiff
+
+    // 2. C 策略：同层内按最近活跃时间 max(lastReadAt, updated_at) 降序
+    const aActiveMs = Math.max(parseIsoMs(a.lastReadAt), parseIsoMs(a.timestamp))
+    const bActiveMs = Math.max(parseIsoMs(b.lastReadAt), parseIsoMs(b.timestamp))
+    if (aActiveMs !== bActiveMs) return bActiveMs - aActiveMs
+
+    // 3. 活跃时间相同时比读取次数，最后按文件名稳定兜底
+    const aCount = a.readCount ?? 0
+    const bCount = b.readCount ?? 0
+    if (aCount !== bCount) return bCount - aCount
+
+    return a.file.localeCompare(b.file)
+  })
+}
+
+/**
+ * 生成注入系统提示（instructions）的精简热层记忆索引：
+ * - 单行格式压缩为 `<scope>/<bucket>/<file>`，比原先省约 30% 样板 token；
+ * - entries 走 B+C 混合排序并受硬预算封顶；inbox 只保留最近 N 条（读己之写）；
+ * - 若有条目超出预算沉入冷层，在段落末尾明示数量并引导模型按需调用 memory_search。
  */
 export async function formatMemoryIndexForPrompt(
   projectRoot: string = resolveProjectRoot(),
+  options: { maxEntriesPerScope?: number; maxInboxPerScope?: number } = {},
 ): Promise<string> {
+  const maxEntries = options.maxEntriesPerScope ?? MAX_PROMPT_ENTRIES_PER_SCOPE
+  const maxInbox = options.maxInboxPerScope ?? MAX_PROMPT_INBOX_PER_SCOPE
   const listing = await listMemories(projectRoot)
+
   const formatLine = (item: MemoryRecordSummary) => {
-    const tag = item.bucket === 'inbox' ? '[待整理] ' : ''
+    const tag = item.bucket === 'inbox' ? '[待整理]' : ''
     const desc = item.description ? ` — ${item.description}` : ''
-    return `- ${tag}[${item.type}] ${item.title}${desc} (scope=${item.scope}, bucket=${item.bucket}, file=${item.file})`
+    return `- ${tag}[${item.type}] ${item.title}${desc} → ${item.scope}/${item.bucket}/${item.file}`
   }
 
-  const sections: string[] = []
-  const globalItems = [...listing.global.entries, ...listing.global.inbox]
-  if (globalItems.length > 0) {
-    sections.push('### 全局记忆 (global)', ...globalItems.map(formatLine))
+  const buildScopeSection = (
+    heading: string,
+    entries: MemoryRecordSummary[],
+    inbox: MemoryRecordSummary[],
+  ): string[] => {
+    const rankedEntries = rankEntriesForPrompt(entries)
+    const hotEntries = rankedEntries.slice(0, maxEntries)
+    const coldEntriesCount = Math.max(0, rankedEntries.length - hotEntries.length)
+
+    // inbox 按时间升序排列，取最近 maxInbox 条保证刚写的笔记立即可见
+    const hotInbox = maxInbox > 0 ? inbox.slice(-maxInbox) : []
+    const hiddenInboxCount = Math.max(0, inbox.length - hotInbox.length)
+
+    const items = [...hotEntries, ...hotInbox]
+    if (items.length === 0 && coldEntriesCount === 0 && hiddenInboxCount === 0) {
+      return []
+    }
+
+    const lines = [heading, ...items.map(formatLine)]
+    const hiddenTotal = coldEntriesCount + hiddenInboxCount
+    if (hiddenTotal > 0) {
+      lines.push(`（另有 ${hiddenTotal} 条较冷记忆未在此列出，需要时请调用 memory_search 按关键词检索）`)
+    }
+    return lines
   }
 
-  const projectItems = [...listing.project.entries, ...listing.project.inbox]
-  if (projectItems.length > 0) {
-    sections.push('### 当前项目记忆 (project)', ...projectItems.map(formatLine))
-  }
+  const sections = [
+    ...buildScopeSection('### 全局记忆 (global)', listing.global.entries, listing.global.inbox),
+    ...buildScopeSection('### 当前项目记忆 (project)', listing.project.entries, listing.project.inbox),
+  ]
 
   return sections.join('\n')
+}
+
+/** 从正文里截取命中的简短预览片段（约 120 字符），避免搜索结果返回整篇长文撑爆上下文 */
+function extractMatchSnippet(content: string, tokens: string[], maxChars = 120): string {
+  const singleLine = content.replace(/\s+/g, ' ').trim()
+  if (!singleLine) return ''
+
+  const lower = singleLine.toLowerCase()
+  let firstIdx = -1
+  for (const token of tokens) {
+    const idx = lower.indexOf(token)
+    if (idx !== -1 && (firstIdx === -1 || idx < firstIdx)) {
+      firstIdx = idx
+    }
+  }
+
+  if (firstIdx === -1 || singleLine.length <= maxChars) {
+    return singleLine.length > maxChars ? `${singleLine.slice(0, maxChars)}…` : singleLine
+  }
+
+  const start = Math.max(0, firstIdx - Math.floor(maxChars / 3))
+  const end = Math.min(singleLine.length, start + maxChars)
+  const prefix = start > 0 ? '…' : ''
+  const suffix = end < singleLine.length ? '…' : ''
+  return `${prefix}${singleLine.slice(start, end)}${suffix}`
+}
+
+/**
+ * L3 冷层全量关键词检索：
+ * 扫描磁盘上全部 entries 与 inbox（包含被热层预算截断的冷记忆），按多词匹配加权打分，
+ * 只返回轻量摘要与简短片段预览，由模型或用户挑选后再 memory_read 读全文。
+ */
+export async function searchMemories(params: {
+  query: string
+  scope?: MemoryScope
+  type?: MemoryType
+  limit?: number
+  projectRoot?: string
+}): Promise<MemorySearchMatch[]> {
+  const tokens = params.query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (tokens.length === 0) return []
+
+  const projectRoot = params.projectRoot ?? resolveProjectRoot()
+  const scopes: MemoryScope[] = params.scope ? [params.scope] : [...MEMORY_SCOPES]
+  const limit = Math.min(Math.max(Math.trunc(params.limit ?? 8), 1), 20)
+
+  const matches: MemorySearchMatch[] = []
+
+  for (const scope of scopes) {
+    const [stats, ...bucketLists] = await Promise.all([
+      readScopeStats(scope, projectRoot),
+      ...MEMORY_BUCKETS.map((bucket) => listBucketRecords(scope, bucket, projectRoot)),
+    ])
+
+    for (const records of bucketLists) {
+      for (const record of records) {
+        if (params.type && record.type !== params.type) continue
+
+        const titleLower = record.title.toLowerCase()
+        const descLower = (record.description ?? '').toLowerCase()
+        const fileLower = record.file.toLowerCase()
+        const contentLower = record.content.toLowerCase()
+
+        let score = 0
+        let matchedTokens = 0
+        for (const token of tokens) {
+          let tokenHit = false
+          if (titleLower.includes(token)) {
+            score += 5
+            tokenHit = true
+          }
+          if (descLower.includes(token)) {
+            score += 3
+            tokenHit = true
+          }
+          if (fileLower.includes(token)) {
+            score += 2
+            tokenHit = true
+          }
+          if (contentLower.includes(token)) {
+            score += 1
+            tokenHit = true
+          }
+          if (tokenHit) matchedTokens += 1
+        }
+
+        if (score === 0) continue
+
+        // 多词查询中命中更多不同关键词的条目额外加权；正式 entries 比未整理 inbox 略微加分
+        score += matchedTokens * 3 + (record.bucket === 'entries' ? 1 : 0)
+
+        matches.push({
+          ...toSummary(record, stats),
+          score,
+          snippet: extractMatchSnippet(record.content, tokens),
+        })
+      }
+    }
+  }
+
+  return matches
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      const timeDiff = parseIsoMs(b.timestamp) - parseIsoMs(a.timestamp)
+      if (timeDiff !== 0) return timeDiff
+      return a.file.localeCompare(b.file)
+    })
+    .slice(0, limit)
 }

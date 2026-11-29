@@ -35,6 +35,16 @@ export type MemoryRecordSummary = {
   description?: string
   /** 取自 frontmatter 的 updated_at 或 created_at */
   timestamp: string
+  /** 来自 .stats.json 侧车的被读取次数（仅 entries 统计） */
+  readCount?: number
+  /** 来自 .stats.json 侧车的最近一次被读取时间 */
+  lastReadAt?: string
+}
+
+/** memory_search 命中的单条结果（附带命中片段预览与匹配得分） */
+export type MemorySearchMatch = MemoryRecordSummary & {
+  score: number
+  snippet: string
 }
 
 /** 单条记忆的完整内容 */

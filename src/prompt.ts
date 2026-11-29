@@ -22,7 +22,7 @@ export async function buildInstructions(modelName: string) {
     "## 长期记忆",
     "遇到跨会话有价值的偏好（user）、纠偏与红线（feedback）、代码外项目决策/踩坑（project）或外部指针（reference），尤其是用户明确要求记住时，调用 memory_note 写入收件箱；不要记录能直接从代码读出的事实或一次性调试过程。",
     ...(memoryIndex ? [
-      "以下是当前可用的长期记忆索引（仅含标题，按需调用 memory_read 读取正文）：",
+      "以下是当前热层长期记忆索引（每条末尾为 scope/bucket/file，仅含标题，按需调用 memory_read 读取正文；若需查找未列出的历史记忆，调用 memory_search）：",
       memoryIndex,
     ] : [
       "当前尚无已保存的长期记忆。",

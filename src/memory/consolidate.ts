@@ -239,7 +239,7 @@ function validateAndNormalizeActions(
     }
 
     // create：清洗为安全文件名，并防止撞名覆盖已有条目
-    const uniqueFile = allocateUniqueCreateFile(item.file, title)
+    const uniqueFile = assertSafeFileName(allocateUniqueCreateFile(item.file, title))
     liveFiles.add(uniqueFile)
     operations.push({
       action: 'create',

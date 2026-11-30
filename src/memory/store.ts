@@ -57,10 +57,11 @@ function slugifyName(raw: string, maxChars: number, fallback: string): string {
   const cleaned = sanitizeSingleLine(raw)
     .replace(/\.md$/i, '')
     .replace(/[\\/:*?"<>|\s]+/g, '-')
+    .replace(/\.{2,}/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[-.]+|[-.]+$/g, '')
     .slice(0, maxChars)
-    .replace(/-+$/g, '')
+    .replace(/[-.]+$/g, '')
   return cleaned || fallback
 }
 
@@ -244,7 +245,9 @@ export async function appendInboxNote(input: AppendInboxNoteInput): Promise<Memo
   const createdAt = now.toISOString()
   // 时间戳 + 4 位随机 hex，防止同一毫秒内模型连续调两次 memory_note 撞文件名
   const suffix = randomBytes(2).toString('hex')
-  const file = `${formatFileTimestamp(now)}-${suffix}-${slugifyName(title, MAX_SLUG_CHARS, 'note')}.md`
+  const file = assertSafeFileName(
+    `${formatFileTimestamp(now)}-${suffix}-${slugifyName(title, MAX_SLUG_CHARS, 'note')}.md`,
+  )
   const fullPath = path.join(scopeDir, 'inbox', file)
 
   const markdown = [

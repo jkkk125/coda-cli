@@ -1,7 +1,9 @@
+#!/usr/bin/env node
 import { OpenAI } from 'openai'
 import { createInterface } from 'readline/promises'
 import { styleText } from 'node:util'
-import { buildToolRegistry, connectSharedMcp } from './tools/registry.ts'
+import { buildToolRegistry } from './tools/registry.ts'
+// import { connectSharedMcp } from './tools/registry.ts'
 import type { AgentTool } from './tools/types.ts'
 import { createSession, generateSessionNameByQuestion, loadHistory, saveTurn } from './session.ts'
 import { renderEvent } from './render.ts'
@@ -42,7 +44,12 @@ async function main() {
   // 进程私有状态：当前终端停留在哪个会话（undefined 表示尚未创建）；历史消息以 SQLite 为唯一事实来源
   let sessionId: string | undefined = undefined
 
-  const mcp = await connectSharedMcp()
+  // 暂时注释掉内置 MCP 连接，避免启动强依赖外网（后续改为用户可配置）
+  // const mcp = await connectSharedMcp()
+  const mcp: { tools: AgentTool[]; close: () => Promise<void> } = {
+    tools: [],
+    close: async () => {},
+  }
   const loadRuntime = async (): Promise<AgentRuntime | null> => {
     const active = getActiveModelConfig()
     return active ? createRuntime(active, mcp.tools) : null

@@ -470,6 +470,21 @@ export async function readMemory(params: {
   }
 }
 
+/** 读取已归档到 archive/ 的历史 inbox 原始 Markdown；文件不存在时返回 null */
+export async function readArchivedNote(params: {
+  scope: MemoryScope
+  file: string
+  projectRoot?: string
+}): Promise<string | null> {
+  const safeFile = assertSafeFileName(params.file)
+  const projectRoot = params.projectRoot ?? resolveProjectRoot()
+  const fullPath = path.join(getScopeMemoryDir(params.scope, projectRoot), 'archive', safeFile)
+  return pfs.readFile(fullPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+}
+
 /**
  * B + C 混合排序（决定哪些正式记忆留在热层 instructions，哪些沉入冷层）：
  * - B（类型优先级保底）：feedback（行为红线）与 user（长期偏好）属于 tier 0，

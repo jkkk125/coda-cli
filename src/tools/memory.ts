@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { maybeScheduleBackgroundConsolidation } from '../memory/scheduler.ts'
 import { recordEntryRead } from '../memory/stats.ts'
-import { appendInboxNote, readMemory, searchMemories } from '../memory/store.ts'
+import { appendInboxNote, readArchivedNote, readMemory, searchMemories } from '../memory/store.ts'
 import {
   MEMORY_BUCKETS,
   MEMORY_SCOPES,
@@ -111,6 +111,17 @@ export const memoryReadTool = defineFunctionTool({
     try {
       const record = await readMemory({ scope, bucket, file })
       if (!record) {
+        // 冻结的 instructions 可能仍指向已被后台整理归档的 inbox 文件，回退读 archive/ 避免 404
+        if (bucket === 'inbox') {
+          const archivedRaw = await readArchivedNote({ scope, file })
+          if (archivedRaw !== null) {
+            return [
+              '注：该收件箱笔记已被后台整理归档，以下为归档原文；如需确认合并后的最新正式记忆，请调用 memory_search。',
+              '',
+              archivedRaw,
+            ].join('\n')
+          }
+        }
         return `未找到记忆文件：scope=${scope}, bucket=${bucket}, file=${file}`
       }
       // 仅统计正式 entries 的读取热度，写进独立 .stats.json，不改动 .md 原文

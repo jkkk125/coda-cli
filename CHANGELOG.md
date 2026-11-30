@@ -1,7 +1,39 @@
 # Changelog
 
 按日期倒序，新记录写在最前面。每条记：改了什么、为什么、怎么验证、哪些还没验证。
-2026-11-18 及之前的探索和拆分记录在 `docs/learning-log.md`，不再往那里追加。
+
+## 2026-11-30
+
+### Added
+
+- 构建与 npm 发包机制（`@coda-ai/cli`，全局命令 `coda`）：
+  - `src/main.ts` 顶部增加 `#!/usr/bin/env node`。
+  - 新增 `tsconfig.build.json`（继承 `tsconfig.json`，仅编译 `src/` 到 `dist/`，开启 `rewriteRelativeImportExtensions: true` 自动将相对导入 `.ts` 改写为 `.js`）。
+  - 新增跨平台构建脚本 `scripts/build.mjs`：清理旧 `dist/` → 调用本地 `tsc -p tsconfig.build.json` → 复制 `src/drizzle/migrations` 到 `dist/drizzle/migrations` → 给 `dist/main.js` 赋 `0o755` 可执行权限。
+  - `package.json` 补齐 `"bin": { "coda": "./dist/main.js" }`、`"files": ["dist"]` 以及 `typecheck`、`build`、`prepublishOnly` 脚本；`.gitignore` 新增 `*.tgz`。
+
+### Changed
+
+- `package.json` 将 `@types/lodash-es` 从 `dependencies` 移至 `devDependencies`。
+- 暂时注释 `src/main.ts` 中启动阶段内置的 `connectSharedMcp()` 连接（以空 `tools: []` 占位），避免离线或受限网络环境下阻断 CLI 冷启动。
+- 更新 `README.md`（面向 npm 首页补充 `@coda-ai/cli` 安装、`coda` 启动、斜杠命令、`~/.coda/` 与 `CODA_HOME`、本地开发与构建说明）和 `AGENTS.md`（同步最新模块结构、构建发包命令及 SQLite / `~/.coda/` 安全配置说明）。
+
+### Removed
+
+- 删除历史 `docs/` 目录（`docs/learning-log.md`）。
+
+### 学到的 / 设计取舍
+
+- **本地 `node src/main.ts` 能跑不代表能直接把 `.ts` 发到 npm**：Node.js 禁止在 `node_modules` 内执行原生 TS 类型擦除（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），发包产物必须编译为标准 `.js`；编译后运行时也不再依赖原生 TS，与 `engines.node >= 22.5.0` 对齐。
+- **纯 `tsc` 编译优于过早引入 bundler**：零新增构建依赖，利用 TS `rewriteRelativeImportExtensions` 保留源码 `.ts` 后缀；`dist/` 与 `src/` 同构，天然兼容 `src/paths.ts` 基于 `import.meta.dirname` 的迁移目录寻址，报错堆栈透明易读。
+- **非代码资产需显式拷贝并用 tarball 验证**：`tsc` 不会拷贝 Drizzle 的 `.sql` / `snapshot.json`，必须由构建脚本复制，并在无关工作目录解包 `.tgz` 模拟全局命令启动，才能真正验证 `bin` 权限、导入改写和自动迁移路径。
+
+### 验证
+
+- `./node_modules/.bin/tsc --noEmit` 与 `node scripts/build.mjs` 通过；检查 `dist/main.js` 权限为 `-rwxr-xr-x`，保留 shebang 且相对导入均改写为 `.js`。
+- `npm pack --dry-run` 确认 tarball 共 49 个文件（58.3 kB），仅含 `README.md`、`package.json` 与 `dist/`（含全部 5 份 Drizzle 迁移）。
+- 在 `/tmp` 解包 `.tgz` 模拟 `node_modules/@coda-ai/cli` 与 `bin/coda` 软链，在空目录配合 `CODA_HOME` 冷启动，确认自动建库并应用 5 条迁移、正常进入 REPL 并执行 `/help`、`/exit`。
+- 尚未执行正式公网 `pnpm publish` 及线上 `pnpm add -g @coda-ai/cli` 实测（待手动发布时验证）。
 
 ## 2026-11-27
 

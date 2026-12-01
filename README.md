@@ -1,6 +1,6 @@
 # @coda-ai/cli
 
-透明、可观察的本地命令行 coding agent（命令名 `coda`）。使用 TypeScript + Node.js 原生 `node:sqlite` 构建，涵盖 Responses API 流式输出、工具调用、skills、上下文压缩、会话持久化与明文长期记忆系统。
+透明、可观察的本地命令行 coding agent（命令名 `coda`）。使用 TypeScript + Ink（React for CLI）+ Node.js 原生 `node:sqlite` 构建，涵盖全屏流式 TUI、Responses API 流式输出、工具调用、skills、上下文压缩、会话持久化与明文长期记忆系统。
 
 ## 安装与使用
 
@@ -27,13 +27,21 @@ cd /path/to/your-project
 coda
 ```
 
-首次启动时若未配置默认模型，按提示执行 `/model add` 添加供应商（Base URL / API Key）和模型即可开始对话。
+首次启动时若未配置默认模型，按提示执行 `/model add`（交互式表单，支持上下键选择与 API Key 掩码输入）添加供应商和模型即可开始对话。
+
+### 终端交互快捷键
+
+- `Enter`：发送消息，或直接执行补全菜单中选中的斜杠命令
+- `Shift+Enter` / `Option+Enter` / `Ctrl+J` / 行尾 `\` + `Enter`：多行换行（粘贴多行文本自动保留换行，不会误提交）
+- `PgUp` / `PgDn` 或 `Shift+↑` / `Shift+↓`：上下翻阅对话历史（提交新消息自动回到最底部）
+- 输入 `/`：在输入框上方弹出斜杠命令补全菜单（`↑↓` 选择、`Tab` 补全并追加空格、`Esc` 清除）
+- `Ctrl+C`：有未发送输入时先清空输入，空输入时优雅退出（`Ctrl+D` 同理）
 
 ### 常用斜杠命令
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `/model` | 管理供应商与模型配置（`add` / `use` / `rm` / `provider`） |
+| `/model` | 管理供应商与模型配置（`add` / `use [别名]` / `rm` / `provider`，无参 `/model use` 弹出模型选择器） |
 | `/session` | 查看当前会话，或 `/session <uuid>` 切换到历史会话 |
 | `/context` | 查看当前模型、上下文消息构成与最近一轮 token 统计 |
 | `/compact [关注点]` | 手动压缩当前会话上下文 |
@@ -50,11 +58,11 @@ coda
 
 ## 本地开发与构建
 
-开发模式直接用 Node 原生类型擦除运行 `.ts`（建议 Node 24+）：
+因包含 Ink `.tsx` 组件，本地开发通过 `tsc` 编译到 `dist/` 后启动（零 `esbuild` 依赖，与发包产物完全同构）：
 
 ```bash
 pnpm install
-node src/main.ts         # 本地直接启动
+pnpm run dev             # 编译并启动本地 TUI（pnpm run build && node dist/main.js）
 pnpm run typecheck       # 类型检查（tsc --noEmit）
 pnpm run build           # 编译 src/ 到 dist/ 并拷贝 SQL 迁移
 ```

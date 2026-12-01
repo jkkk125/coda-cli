@@ -15,16 +15,16 @@
 
 本仓库是一个用 TypeScript 编写、可发布到 npm（`@coda-ai/cli`，命令名 `coda`）的本地命令行 agent。
 
-- `src/main.ts`：CLI 入口（含 `#!/usr/bin/env node`）。加载当前激活模型配置、组装运行时与工具表、运行 REPL 主循环并收尾后台任务。
+- `src/main.ts`：CLI 入口（含 `#!/usr/bin/env node`）。加载当前激活模型配置、组装运行时与工具表、启动 Ink 全屏（Alternate Screen）TUI 并在退出后收尾后台任务。
 - `src/loop.ts`：agent 循环 `ask()`（请求模型 → 执行工具 → 再请求）。依赖全部由参数传入，自己不打印、不落库，通过 `onEvent` 回调对外发事件。
 - `src/prompt.ts`：组装系统提示（含 `skills.ts` 读出的 skills 摘要与 `memory/store.ts` 提供的 L1 长期记忆热索引），在每次构建运行时冻结以保护 Prompt Cache。
-- `src/render.ts`：把循环发出的事件（流式输出、工具调用、轮次结束）打印到终端。
+- `src/ui/`：Ink 全屏流式 TUI 层（`types.ts` UI 状态模型、`reducer.ts` 将 `AgentEvent` 归约为 UI 状态、`App.tsx` 全屏布局与滚动视口主控、`components/` 下的 `WelcomeCard`、`MultilineInput`、`PromptOverlay`、`TurnView`、`StatusBar`、`Spinner`）。
 - `src/session.ts`：会话持久化（读历史、存一轮对话、新建会话、起标题、压缩摘要落库、usage 记账）；`src/types.ts` 放循环和持久化共用的类型。
 - `src/compact.ts`：手动全量压缩 `/compact` 的摘要生成与消息转换逻辑。
 - `src/config.ts`：SQLite 供应商（`providers`）与模型（`models`）配置的 CRUD、API Key 脱敏及原子切换当前激活模型。
 - `src/paths.ts`：统一路径解析：`getCodaHome()`（默认 `~/.coda`，支持 `CODA_HOME` 覆盖）、`getDbPath()`、`getMemoryRoot()`、`resolveProjectRoot()`，以及基于 `import.meta.dirname` 寻址的 `getMigrationsDir()`。
 - `src/skills.ts`：从当前工作目录的 `.agents/skills/*/SKILL.md` 读取 frontmatter 摘要。
-- `src/commands/`：斜杠命令分发器与各子命令实现（`model`、`session`、`context`、`compact`、`memory` 及内置 `help` / `exit`），`types.ts` 定义统一接口。
+- `src/commands/`：斜杠命令分发器与各子命令实现（`model`、`session`、`context`、`compact`、`memory` 及内置 `help` / `exit`），`types.ts` 定义与终端解耦的 `CommandUI` 端口与 `CommandContext`。
 - `src/memory/`：明文 Markdown 长期记忆模块（`store.ts` 读写检索、`stats.ts` 热度统计、`consolidate.ts` 异步整理、`lock.ts` 跨进程文件锁、`scheduler.ts` 后台调度、`log.ts` 整理日志）。
 - `src/tools/`：每个工具一个文件（定义和执行放在一起），`types.ts` 是统一的 `AgentTool` 接口，`registry.ts` 汇总工具并按名分发，`workspace.ts` 负责相对路径与工作区解析，`mcp.ts` 负责 MCP 集成，`applyDiff.ts` 负责补丁应用。
 - `src/drizzle/`：SQLite 连接（通过 `drizzle-orm/node-sqlite` 使用 Node 内置 `node:sqlite`，启动时自动执行幂等迁移）、`schema.ts` 中的表定义，以及 `migrations/` 下的 SQL 迁移文件。
@@ -34,10 +34,10 @@
 
 ## 构建、测试与开发命令
 
-使用 pnpm 作为包管理器，运行环境要求 Node.js `>= 22.5.0`（开发态直接运行 `.ts` 建议 Node 24+）。
+使用 pnpm 作为包管理器，运行环境要求 Node.js `>= 22.5.0`。
 
 - `pnpm install`：安装依赖。
-- `node src/main.ts`：本地开发直接启动交互式 agent（无需先编译）。
+- `pnpm run dev`：编译 `src/` 到 `dist/` 并启动本地交互式 TUI（因含 `.tsx` 组件，不能直接 `node src/main.ts`）。
 - `pnpm run typecheck`：仅做类型检查（`tsc --noEmit`），不输出文件。
 - `pnpm run build`：执行 `scripts/build.mjs`，编译 `src/` 到 `dist/` 并拷贝 Drizzle SQL 迁移。
 - `pnpm pack` / `pnpm publish --dry-run`：本地检查发布 tarball 内容与构建钩子（`prepublishOnly` 会自动先跑 `typecheck` 和 `build`）。

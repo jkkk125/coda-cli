@@ -7,7 +7,8 @@
     "coda": "./dist/main.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.js.map"
   ],
   "engines": {
     "node": ">=22.5.0"
@@ -17,6 +18,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
+    "dev": "pnpm run build && node dist/main.js",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "prepublishOnly": "pnpm run typecheck && pnpm run build",
@@ -41,13 +43,16 @@
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
     "drizzle-orm": "1.0.0-rc.5",
+    "ink": "^8.0.0",
     "lodash-es": "^4.18.1",
     "openai": "^7.5.0",
+    "react": "^19.3.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/lodash-es": "^4.17.12",
     "@types/node": "^24.1.0",
+    "@types/react": "^19.3.3",
     "drizzle-kit": "1.0.0-rc.5",
     "typescript": "^7.0.2"
   }

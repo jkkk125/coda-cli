@@ -3,6 +3,7 @@
     // 运行环境：Node.js + ESM（package.json 中 "type": "module"）
     "target": "esnext",
     "module": "nodenext",
+    "jsx": "react-jsx",
     "types": ["node"],
 
     // 直接用 node 运行 .ts，TS 只负责类型检查，不输出文件

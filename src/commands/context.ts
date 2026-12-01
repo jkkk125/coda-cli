@@ -1,4 +1,3 @@
-import { styleText } from 'node:util'
 import { getActiveModelConfig } from '../config.ts'
 import { getLatestRoundUsage, loadHistory } from '../session.ts'
 import type { SlashCommand } from './types.ts'
@@ -53,6 +52,6 @@ export const contextCommand: SlashCommand = {
       }
     }
 
-    process.stdout.write(styleText('blueBright', `${lines.join('\n')}\n`))
+    ctx.ui.info(lines.join('\n'))
   },
 }

@@ -6,28 +6,51 @@
 
 ### Added
 
-- GitHub Actions 自动发包流程（[.github/workflows/publish.yml](.github/workflows/publish.yml)）：
-  - 监听 `v*` tag 推送，依次执行：校验 tag 与 `package.json` 版本一致 → `pnpm install --frozen-lockfile` → `typecheck` → `build` → 通过 npm Trusted Publishing（OIDC，`id-token: write`）执行 `npm publish --provenance --access public` → `gh release create --generate-notes` 自动创建 GitHub Release。
-  - `package.json` 补齐指向 `https://github.com/jkkk125/coda-cli` 的 `repository`、`homepage`、`bugs` 字段，满足 npm Provenance 仓库归属校验。
+- Ink 全屏（Alternate Screen）流式 TUI（彻底取代 `readline/promises` REPL）：
+  - 新增运行依赖 `ink@8`、`react@19.3` 及开发依赖 `@types/react`；`tsconfig.json` 开启 `"jsx": "react-jsx"`，`tsconfig.build.json` 开启 `"sourceMap": true`（并在 `package.json` 的 `files` 中用 `"!dist/**/*.js.map"` 排除出发布包），`package.json` 新增 `"dev": "pnpm run build && node dist/main.js"`（不引入 `tsx`/`esbuild`，保持零 postinstall 构建脚本）。
+  - 配套更新 `.vscode/launch.json` 与新增 `.vscode/tasks.json`：按 F5 自动先执行 `build` 再调试 `dist/main.js`，配合 `.js.map` 直接在 `src/*.ts(x)` 源码打断点。
+  - 新增 `src/ui/types.ts` 与纯函数归约器 `src/ui/reducer.ts`：把 `loop.ts` 发射的 `AgentEvent` 按轮次（`r{round}-o{outputIndex}`）归约为思考块、工具调用卡片（含折叠输出预览与错误态）、正文块及最新一轮 `usage` 快照。
+  - 新增 Ink 组件集 `src/ui/components/` 与主控 `src/ui/App.tsx`：
+    - 全屏三段式画布（`alternateScreen: true` + `useWindowSize()`）：顶/中段是基于 Ink 8 `overflow="hidden" + contentOffsetY + useBoxMetrics` 的可滚动对话视口（顶部放置响应宽度的两栏 `WelcomeCard.tsx`，默认贴底跟随流式输出，支持 `PgUp`/`PgDn` 与 `Shift+↑↓` 翻阅历史）；思考过程流式期实时显示尾部 6 行，回合定稿后自动折叠为单行字数摘要（`💭 已思考（N 字）`）。
+    - `MultilineInput.tsx`：底部横线分隔固定输入区，支持 `Enter` 提交、`Shift+Enter`（Kitty 协议自动协商）/ `Option+Enter` / `Ctrl+J` / 行尾 `\` 换行、Ink 8 原生 `usePaste` 括号粘贴防误提交、UTF-8/CJK 安全光标移动，以及输入 `/` 时在输入框**上方**弹出斜杠命令补全菜单（`↑↓` 选择、`Tab` 补全参数、`Enter` 执行）。
+    - `PromptOverlay.tsx`：通过 Promise 挂起承接交互式命令表单，支持文本输入、API Key `*` 掩码、上下键列表选择（`/model add` 选供应商、无参数 `/model use` 一键切模型）与 `Y/n` 确认、`Esc` 取消。
+    - `StatusBar.tsx`：最底行固定单行状态栏，展示当前激活模型、会话名称、滚屏偏移提示、最近一轮实测 `input/output tokens` 与 `cache 命中率` 及运行阶段加载动画（`Spinner.tsx`）。
+  - GitHub Actions 自动发包流程（[.github/workflows/publish.yml](.github/workflows/publish.yml)）：
+    - 监听 `v*` tag 推送，依次执行：校验 tag 与 `package.json` 版本一致 → `pnpm install --frozen-lockfile` → `typecheck` → `build` → 通过 npm Trusted Publishing（OIDC，`id-token: write`）执行 `npm publish --provenance --access public` → `gh release create --generate-notes` 自动创建 GitHub Release。
+    - `package.json` 补齐指向 `https://github.com/jkkk125/coda-cli` 的 `repository`、`homepage`、`bugs` 字段，满足 npm Provenance 仓库归属校验。
 
 ### Changed
 
+- 命令层彻底解耦终端 I/O：
+  - `src/commands/types.ts` 定义 `CommandUI` 端口（`info`/`success`/`warn`/`error`/`plain`/`prompt`/`select`/`confirm`），将 `CommandContext.rl` 替换为 `CommandContext.ui`，并扩展 `setSessionId(id, name)` 以联动状态栏刷新会话名与最近一轮 `usage`。
+  - `src/commands/index.ts`、`model.ts`、`session.ts`、`compact.ts`、`context.ts`、`memory.ts` 全部移除对 `readline` 与裸 `process.stdout.write` 的直接依赖；导出 `getAllCommands()` 供输入框 `/` 自动补全复用。
+- `src/main.ts` 改由 Ink `render(<App />)` 启动（启用 `alternateScreen: true`、`exitOnCtrlC: false`、`incrementalRendering: true` 与 `kittyKeyboard: { mode: 'auto' }`），通过 `waitUntilExit()` 在卸载 TUI 恢复原终端后再优雅等待后台记忆整理收尾与关闭 MCP。
 - `src/tools/shell.ts` 跨平台改造（支持 Windows）：
   - Windows 下改为调用 `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，并在执行前统一设置控制台与管道编码为无 BOM 的 UTF-8，避免中文输出乱码及 `.ps1` 执行策略拦截。
   - 区分平台终止超时子进程树：Windows 设 `detached: false` + `windowsHide: true`（避免弹黑框）并调用 `taskkill /pid <pid> /T /F` 递归清理；Unix 保留 `detached: true` + `process.kill(-pid, 'SIGKILL')`。
   - `resolveShellCwd()` 改用 `path.relative()` 判断相对路径越界，避免 Windows 盘符根路径（如 `C:\`）拼接 `sep` 误判。
   - 按 `process.platform` 动态生成 `run_shell` 的工具描述与示例（Windows 下明确告知模型 PowerShell 5.1 不支持 `&&`）。
 
+### Removed
+
+- 删除旧的线性流式打印模块 `src/render.ts`。
+
 ### 学到的 / 设计取舍
 
+- **为什么必须先把 `CommandContext` 抽象出 `CommandUI` 端口**：Ink 的行级差分重绘依赖精确追踪自己渲染的行数，任何绕过 UI 层的裸 `process.stdout.write` 都会破坏行数计数导致重影花屏；通过 `ui.prompt`/`select`/`confirm` 返回 Promise 挂起覆层组件，既让所有命令与终端实现解耦，又保留了 `/model add` 等多步向导原本清晰的 `async/await` 线性控制流。
+- **事件归约 + 轮次隔离键让核心循环零改动**：`src/loop.ts` 原本就只抛 `AgentEvent`，接入 TUI 时只需新增纯函数 `reduceAgentEvent()`，且用 `r{roundIndex}-o{output_index}` 作为 block key，避免多轮工具调用中 OpenAI Responses API 每轮重置 `output_index` 造成的状态覆盖。
+- **终端输入组件必须用 ref 同步维护缓冲状态**：连续按键或高延迟链路下多个键可能在同一 tick 内到达，只读 React state 闭包会让 `Enter` 拿到上一帧的旧值；同时连续弹出同类型 `PromptOverlay` 必须配唯一 `key`（`interaction.id`）强制重新挂载，避免前一个字段的输入残留。
+- **零第三方 `ink-*` 封装包与零 `tsx`/`esbuild`**：直接基于 Ink 8 内置的 `useInput`、`usePaste`（原生括号粘贴）与 `kittyKeyboard` 编写精简组件，避开社区包对 React 19 的 peer 冲突和中文宽字符/多行输入黑盒问题；开发态采用 `pnpm run build && node dist/main.js`，既避开 `esbuild` 构建脚本白名单，又保证本地开发与发包产物完全同构。
 - **OIDC Trusted Publishing 优于长期 `NPM_TOKEN`**：免去在 GitHub Secrets 存储和轮换长期令牌的风险，且公开仓库天然附带供应链 Provenance 溯源验证；CI 中安装与构建用 `pnpm`，最后一步用 `npm publish`（需 npm >= 11.5.1，Node 24 自带）直接走原生 OIDC 交换最稳妥，且不在 `setup-node` 里写入 `registry-url` 占位 token 以免干扰 OIDC。
 - **跨平台 shell 不能只换可执行文件名**：Windows PowerShell 还有三处隐性差异——默认 OEM 代码页乱码（需前置 UTF-8）、无 POSIX 负 PID 进程组（需 `taskkill /T /F`）以及 PowerShell 5.1 不支持 `&&`（需在工具描述里告诉模型）。
 
 ### 验证
 
-- `./node_modules/.bin/tsc --noEmit` 与 `node scripts/build.mjs` 通过。
+- `pnpm run typecheck`、`pnpm run build` 与 `npm pack --dry-run` 通过（tarball 56 个文件 / 70.5 kB，含编译后的 `dist/ui/**/*.js` 与全部 Drizzle 迁移）。
+- 全链路自动化脚本验证通过：多轮 `AgentEvent` 归约与错误态、`TurnView` 实时思考 vs `<Static>` 折叠、`StatusBar` token/cache 命中率与 spinner、`MultilineInput` `/` 补全与括号粘贴、`/model add` 交互表单与 API Key `*` 掩码、无参数 `/model use` 列表选择与 `Esc` 取消、模拟双轮流式工具调用问答回合、以及真实 PTY 启动 `dist/main.js` 执行 `/help` 与 `/exit`（退出码 0）。
+- `grep` 确认 `src/commands/` 下无残留 `readline` 与 `process.stdout.write` 调用。
+- 尚未在真实公网 API 下手工体验长对话多轮工具流式输出，以及在 Windows Terminal / PowerShell 下验证 Kitty 协议与 `Ctrl+J` 换行手感。
 - macOS 实测 `dist/tools/shell.js` 正常执行、相对 `cwd` 生效、`cwd: '..'` 拦截、超时终止 4 个场景通过。
-- `npm pack --dry-run` 确认打包清单不含 `.github/`。
 - 尚未在真实 Windows 机器上实测 PowerShell 中文输出与 `taskkill /T /F`，以及在 npmjs.com 绑定 Trusted Publisher 后推送首个 `v*` tag 验证 CI 自动发布。
 
 ## 2026-11-30

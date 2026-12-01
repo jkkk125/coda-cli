@@ -1,4 +1,3 @@
-import { styleText } from 'node:util'
 import { getSessionInfo, loadHistory } from '../session.ts'
 import type { SlashCommand } from './types.ts'
 
@@ -8,10 +7,7 @@ export const sessionCommand: SlashCommand = {
   execute: async ({ args }, ctx) => {
     const targetId = args[0]
     if (!targetId) {
-      process.stdout.write(styleText(
-        'blueBright',
-        `当前会话：${ctx.getSessionId() ?? '（尚未创建）'}\n用法：/session <会话 id>\n`,
-      ))
+      ctx.ui.info(`当前会话：${ctx.getSessionId() ?? '（尚未创建）'}\n用法：/session <会话 id>`)
       return
     }
 
@@ -21,13 +17,12 @@ export const sessionCommand: SlashCommand = {
         getSessionInfo(targetId),
         loadHistory(targetId),
       ])
-      ctx.setSessionId(targetId)
-      process.stdout.write(styleText(
-        'blueBright',
-        `已切换到会话 sessionId: ${targetId} name: ${sessionInfo.name}，共 ${sessionHistory.length} 条消息\n`,
-      ))
+      ctx.setSessionId(targetId, sessionInfo.name ?? undefined)
+      ctx.ui.info(
+        `已切换到会话 sessionId: ${targetId} name: ${sessionInfo.name}，共 ${sessionHistory.length} 条消息`,
+      )
     } catch (e) {
-      process.stdout.write(styleText('redBright', `切换会话失败：${(e as Error).message}\n`))
+      ctx.ui.error(`切换会话失败：${(e as Error).message}`)
     }
   },
 }

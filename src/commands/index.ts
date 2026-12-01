@@ -1,4 +1,3 @@
-import { styleText } from 'node:util'
 import { compactCommand } from './compact.ts'
 import { contextCommand } from './context.ts'
 import { memoryCommand } from './memory.ts'
@@ -9,8 +8,8 @@ import type { CommandContext, CommandResult, SlashCommand } from './types.ts'
 const exitCommand: SlashCommand = {
   name: '/exit',
   description: '退出程序',
-  execute: () => {
-    process.stdout.write(styleText('blueBright', '退出程序\n'))
+  execute: (_input, ctx) => {
+    ctx.ui.info('正在退出程序...')
     return 'exit'
   },
 }
@@ -27,17 +26,22 @@ const commands: SlashCommand[] = [
 const helpCommand: SlashCommand = {
   name: '/help',
   description: '查看所有可用斜杠命令',
-  execute: () => {
+  execute: (_input, ctx) => {
     const lines = [
       '可用命令：',
       ...allCommands.map((cmd) => `  ${cmd.name.padEnd(10)} ${cmd.description}`),
     ]
-    process.stdout.write(styleText('blueBright', `${lines.join('\n')}\n`))
+    ctx.ui.info(lines.join('\n'))
   },
 }
 
 const allCommands: SlashCommand[] = [...commands, helpCommand]
 const byName = new Map<string, SlashCommand>(allCommands.map((cmd) => [cmd.name, cmd]))
+
+/** 暴露全部斜杠命令元信息，供 TUI 输入框的 `/` 自动补全列表使用 */
+export function getAllCommands(): readonly SlashCommand[] {
+  return allCommands
+}
 
 /**
  * 尝试把用户输入作为斜杠命令分发。
@@ -55,7 +59,7 @@ export async function dispatchCommand(
   const [name, ...args] = rawInput.split(/\s+/)
   const command = byName.get(name)
   if (!command) {
-    process.stdout.write(styleText('yellowBright', `未知命令：${name}，输入 /help 查看可用命令\n`))
+    ctx.ui.warn(`未知命令：${name}，输入 /help 查看可用命令`)
     return 'continue'
   }
 

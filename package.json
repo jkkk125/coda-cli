@@ -30,6 +30,14 @@
   ],
   "author": "",
   "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jkkk125/coda-cli.git"
+  },
+  "homepage": "https://github.com/jkkk125/coda-cli#readme",
+  "bugs": {
+    "url": "https://github.com/jkkk125/coda-cli/issues"
+  },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
     "drizzle-orm": "1.0.0-rc.5",

@@ -2,6 +2,34 @@
 
 按日期倒序，新记录写在最前面。每条记：改了什么、为什么、怎么验证、哪些还没验证。
 
+## 2026-12-01
+
+### Added
+
+- GitHub Actions 自动发包流程（[.github/workflows/publish.yml](.github/workflows/publish.yml)）：
+  - 监听 `v*` tag 推送，依次执行：校验 tag 与 `package.json` 版本一致 → `pnpm install --frozen-lockfile` → `typecheck` → `build` → 通过 npm Trusted Publishing（OIDC，`id-token: write`）执行 `npm publish --provenance --access public` → `gh release create --generate-notes` 自动创建 GitHub Release。
+  - `package.json` 补齐指向 `https://github.com/jkkk125/coda-cli` 的 `repository`、`homepage`、`bugs` 字段，满足 npm Provenance 仓库归属校验。
+
+### Changed
+
+- `src/tools/shell.ts` 跨平台改造（支持 Windows）：
+  - Windows 下改为调用 `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，并在执行前统一设置控制台与管道编码为无 BOM 的 UTF-8，避免中文输出乱码及 `.ps1` 执行策略拦截。
+  - 区分平台终止超时子进程树：Windows 设 `detached: false` + `windowsHide: true`（避免弹黑框）并调用 `taskkill /pid <pid> /T /F` 递归清理；Unix 保留 `detached: true` + `process.kill(-pid, 'SIGKILL')`。
+  - `resolveShellCwd()` 改用 `path.relative()` 判断相对路径越界，避免 Windows 盘符根路径（如 `C:\`）拼接 `sep` 误判。
+  - 按 `process.platform` 动态生成 `run_shell` 的工具描述与示例（Windows 下明确告知模型 PowerShell 5.1 不支持 `&&`）。
+
+### 学到的 / 设计取舍
+
+- **OIDC Trusted Publishing 优于长期 `NPM_TOKEN`**：免去在 GitHub Secrets 存储和轮换长期令牌的风险，且公开仓库天然附带供应链 Provenance 溯源验证；CI 中安装与构建用 `pnpm`，最后一步用 `npm publish`（需 npm >= 11.5.1，Node 24 自带）直接走原生 OIDC 交换最稳妥，且不在 `setup-node` 里写入 `registry-url` 占位 token 以免干扰 OIDC。
+- **跨平台 shell 不能只换可执行文件名**：Windows PowerShell 还有三处隐性差异——默认 OEM 代码页乱码（需前置 UTF-8）、无 POSIX 负 PID 进程组（需 `taskkill /T /F`）以及 PowerShell 5.1 不支持 `&&`（需在工具描述里告诉模型）。
+
+### 验证
+
+- `./node_modules/.bin/tsc --noEmit` 与 `node scripts/build.mjs` 通过。
+- macOS 实测 `dist/tools/shell.js` 正常执行、相对 `cwd` 生效、`cwd: '..'` 拦截、超时终止 4 个场景通过。
+- `npm pack --dry-run` 确认打包清单不含 `.github/`。
+- 尚未在真实 Windows 机器上实测 PowerShell 中文输出与 `taskkill /T /F`，以及在 npmjs.com 绑定 Trusted Publisher 后推送首个 `v*` tag 验证 CI 自动发布。
+
 ## 2026-11-30
 
 ### Added

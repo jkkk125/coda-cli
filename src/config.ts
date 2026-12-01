@@ -61,6 +61,22 @@ export function getProviderByName(name: string): ProviderRow | null {
   return db.select().from(providers).where(eq(providers.name, name)).limit(1).get() ?? null;
 }
 
+export function getModelByName(name: string): ModelRow | null {
+  return db.select().from(models).where(eq(models.name, name)).limit(1).get() ?? null;
+}
+
+/** 为候选模型别名生成不冲突的默认建议（如 `gpt-5` 已被占用时自动建议 `gpt-5-2`） */
+export function suggestUniqueModelAlias(preferred: string): string {
+  const base = preferred.trim() || 'model';
+  if (!getModelByName(base)) return base;
+
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${base}-${i}`;
+    if (!getModelByName(candidate)) return candidate;
+  }
+  return `${base}-${Date.now().toString(36).slice(-4)}`;
+}
+
 export function listProvidersWithModels(): ProviderWithModels[] {
   const allProviders = listProviders();
   const allModels = db.select().from(models).orderBy(asc(models.name)).all();

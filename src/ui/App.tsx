@@ -188,6 +188,7 @@ export function App({
     warn: (text) => appendNotice('warn', text),
     error: (text) => appendNotice('error', text),
     plain: (text) => appendNotice('plain', text),
+    setStatus: (label) => setTaskLabel(label),
     prompt: (options: PromptOptions) =>
       new Promise<string | null>((resolve) => {
         const id = nextIdRef.current++
@@ -328,7 +329,7 @@ export function App({
 
       const runtime = runtimeRef.current
       if (!runtime) {
-        appendNotice('warn', '尚未配置默认模型，请先运行 /model add 添加配置后再提问')
+        appendNotice('warn', '尚未配置默认模型，请先运行 /model 快速接入供应商与模型后再提问')
         return
       }
 

@@ -38,6 +38,8 @@ async function createRuntime(
   })
   const registry = buildToolRegistry({
     modelName: config.modelId,
+    providerName: config.providerName,
+    baseUrl: config.baseUrl,
     apiKey: config.apiKey,
     mcpTools,
   })
@@ -77,7 +79,7 @@ async function main() {
   } else {
     initialNotices.push({
       level: 'warn',
-      text: '尚未配置默认模型。请先运行 /model add 添加供应商与模型，或输入 /help 查看全部命令。',
+      text: '尚未配置默认模型。输入 /model 即可从内置大厂快速接入，或输入 /help 查看全部命令。',
     })
   }
 

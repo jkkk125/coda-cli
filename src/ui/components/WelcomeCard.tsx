@@ -74,16 +74,16 @@ export function WelcomeCard({ version, modelLabel, cwd, columns }: WelcomeCardPr
           <Text dimColor>
             {modelLabel
               ? '直接输入问题开始对话，或输入 / 查看全部斜杠命令'
-              : '运行 /model add 交互式添加供应商与模型即可开始'}
+              : '运行 /model 从内置大厂快速配置模型即可开始'}
           </Text>
           <Text dimColor>
-            /model use 切模型 · /context 看上下文 · /compact 压缩 · /memory 长期记忆
+            /model 切模型与接入大厂 · /context 看上下文 · /compact 压缩 · /memory 长期记忆
           </Text>
 
           <Box marginTop={1} flexDirection="column">
             <Text color="cyanBright" bold>Shortcuts</Text>
-            <Text dimColor>Enter 发送 · Shift+Enter / Ctrl+J 换行 · 粘贴自动保留多行</Text>
-            <Text dimColor>PgUp / PgDn 或 Shift+↑↓ 翻阅历史 · Ctrl+C 清空或退出</Text>
+            <Text dimColor>Enter 发送 · Shift+Enter / Ctrl+J 换行 · ↑↓ 切换历史输入</Text>
+            <Text dimColor>PgUp / PgDn 或 Shift+↑↓ 翻阅对话 · Ctrl+C 清空或退出</Text>
           </Box>
         </Box>
       </Box>

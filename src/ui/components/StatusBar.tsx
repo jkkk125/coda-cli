@@ -33,7 +33,7 @@ export function StatusBar({
           <Text color="green">● 就绪</Text>
         )}
         <Text color={modelLabel ? 'blueBright' : 'yellowBright'} wrap="truncate-end">
-          {modelLabel ?? '未配置模型 (/model add)'}
+          {modelLabel ?? '未配置模型 (/model)'}
         </Text>
         <Text dimColor wrap="truncate-end">
           会话: {sessionName ?? '新会话'}

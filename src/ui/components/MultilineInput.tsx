@@ -50,6 +50,7 @@ function getSlashMatches(text: string, commands: readonly SlashCommand[]): Slash
 
 type MultilineInputProps = {
   commands: readonly SlashCommand[]
+  inputHistory?: readonly string[]
   disabled?: boolean
   onSubmit: (value: string) => void
   onExit: () => void
@@ -59,10 +60,12 @@ type MultilineInputProps = {
  * 底部固定多行输入框：
  * - 支持 Enter 发送、Shift+Enter / Option+Enter / Ctrl+J / 行尾 `\` 换行与括号粘贴（usePaste）；
  * - 支持 UTF-8 安全光标移动；
+ * - 支持 ↑↓ 在历史输入间切换（多行内先移动行光标，到首/末行边界时切历史，并自动保留未发送草稿）；
  * - 输入 `/` 时在输入框**上方**弹出命令补全列表，避免在全屏底部被终端底边截断。
  */
 export function MultilineInput({
   commands,
+  inputHistory = [],
   disabled = false,
   onSubmit,
   onExit,
@@ -72,12 +75,34 @@ export function MultilineInput({
   const selectedIdxRef = useRef(0)
   const [selectedCmdIdx, setSelectedCmdIdx] = useState(0)
 
-  // 同步更新 ref + state，避免同一 tick 内连续按键读到旧闭包状态
-  const updateEditor = useCallback((updater: (prev: EditorState) => EditorState) => {
-    const next = updater(editorRef.current)
-    editorRef.current = next
-    setEditor(next)
+  // 历史导航态：null 表示处于自由编辑态；数字表示当前召回的是 inputHistory[idx]
+  const historyRef = useRef(inputHistory)
+  historyRef.current = inputHistory
+  const historyIdxRef = useRef<number | null>(null)
+  const [historyIdx, setHistoryIdx] = useState<number | null>(null)
+  // 首次按 ↑ 离开编辑态前暂存未发送草稿，按 ↓ 回到最新项之后或按 Esc 时原样恢复
+  const draftRef = useRef<EditorState | null>(null)
+
+  const setHistoryCursor = useCallback((nextIdx: number | null) => {
+    historyIdxRef.current = nextIdx
+    setHistoryIdx(nextIdx)
+    if (nextIdx === null) {
+      draftRef.current = null
+    }
   }, [])
+
+  // 同步更新 ref + state，避免同一 tick 内连续按键读到旧闭包状态
+  const updateEditor = useCallback(
+    (updater: (prev: EditorState) => EditorState, options?: { keepHistory?: boolean }) => {
+      if (!options?.keepHistory && historyIdxRef.current !== null) {
+        setHistoryCursor(null)
+      }
+      const next = updater(editorRef.current)
+      editorRef.current = next
+      setEditor(next)
+    },
+    [setHistoryCursor],
+  )
 
   const updateSelectedIdx = useCallback((next: number) => {
     selectedIdxRef.current = next
@@ -85,13 +110,15 @@ export function MultilineInput({
   }, [])
 
   const resetInput = useCallback(() => {
-    updateEditor(() => ({ chars: [], cursor: 0 }))
+    setHistoryCursor(null)
+    updateEditor(() => ({ chars: [], cursor: 0 }), { keepHistory: true })
     updateSelectedIdx(0)
-  }, [updateEditor, updateSelectedIdx])
+  }, [setHistoryCursor, updateEditor, updateSelectedIdx])
 
   const text = editor.chars.join('')
   const matchedCommands = disabled ? [] : getSlashMatches(text, commands)
-  const showSlashMenu = matchedCommands.length > 0
+  // 处于历史翻阅态时不弹出 `/` 补全菜单，避免召回 `/model` 后再次按 ↑↓ 被菜单劫持
+  const showSlashMenu = historyIdx === null && matchedCommands.length > 0
   const activeCmdIdx = matchedCommands.length > 0
     ? Math.min(selectedCmdIdx, matchedCommands.length - 1)
     : 0
@@ -142,8 +169,10 @@ export function MultilineInput({
       return
     }
 
-    // 基于最新 ref 实时判断斜杠命令补全菜单状态
-    const liveMatches = getSlashMatches(cur.chars.join(''), commands)
+    // 基于最新 ref 实时判断斜杠命令补全菜单状态（历史翻阅态下跳过，防止召回 /命令 后劫持 ↑↓）
+    const liveMatches = historyIdxRef.current === null
+      ? getSlashMatches(cur.chars.join(''), commands)
+      : []
     if (liveMatches.length > 0) {
       const liveIdx = Math.min(selectedIdxRef.current, liveMatches.length - 1)
       if (key.upArrow) {
@@ -172,6 +201,14 @@ export function MultilineInput({
         onSubmit(picked.name)
         return
       }
+    }
+
+    // 历史翻阅态按 Esc：取消召回并恢复进入前的未发送草稿
+    if (key.escape && historyIdxRef.current !== null) {
+      const draft = draftRef.current ?? { chars: [], cursor: 0 }
+      setHistoryCursor(null)
+      updateEditor(() => draft, { keepHistory: true })
+      return
     }
 
     // 换行：Shift+Enter（Kitty 协议）/ Option+Enter / Ctrl+J / 原始 LF
@@ -214,25 +251,76 @@ export function MultilineInput({
 
     // 光标移动
     if (key.leftArrow) {
-      updateEditor((prev) => ({ ...prev, cursor: Math.max(0, prev.cursor - 1) }))
+      updateEditor((prev) => ({ ...prev, cursor: Math.max(0, prev.cursor - 1) }), { keepHistory: true })
       return
     }
     if (key.rightArrow) {
-      updateEditor((prev) => ({ ...prev, cursor: Math.min(prev.chars.length, prev.cursor + 1) }))
+      updateEditor(
+        (prev) => ({ ...prev, cursor: Math.min(prev.chars.length, prev.cursor + 1) }),
+        { keepHistory: true },
+      )
       return
     }
-    if (key.upArrow || key.downArrow) {
-      updateEditor((prev) => {
-        const lines = splitLines(prev.chars)
-        if (lines.length <= 1) return prev
-        const { row, col } = findLinePosition(lines, prev.cursor)
-        const targetRow = key.upArrow
-          ? Math.max(0, row - 1)
-          : Math.min(lines.length - 1, row + 1)
-        const targetLine = lines[targetRow]
-        const nextCursor = targetLine.start + Math.min(col, targetLine.chars.length)
-        return { ...prev, cursor: nextCursor }
-      })
+    if (key.upArrow) {
+      const lines = splitLines(cur.chars)
+      const { row, col } = findLinePosition(lines, cur.cursor)
+      // 多行文本且不在首行时，优先在文本内上移光标
+      if (lines.length > 1 && row > 0) {
+        const targetLine = lines[row - 1]
+        updateEditor(
+          (prev) => ({ ...prev, cursor: targetLine.start + Math.min(col, targetLine.chars.length) }),
+          { keepHistory: true },
+        )
+        return
+      }
+
+      const history = historyRef.current
+      if (history.length === 0) return
+
+      let targetIdx: number
+      if (historyIdxRef.current === null) {
+        draftRef.current = { chars: [...cur.chars], cursor: cur.cursor }
+        targetIdx = history.length - 1
+      } else if (historyIdxRef.current > 0) {
+        targetIdx = historyIdxRef.current - 1
+      } else {
+        return
+      }
+
+      const nextChars = Array.from(history[targetIdx])
+      // 向上翻历史时把光标放在首行末尾：单行在文末，多行仍在第 0 行便于连续按 ↑ 快速翻阅
+      const firstNewline = nextChars.indexOf('\n')
+      const nextCursor = firstNewline === -1 ? nextChars.length : firstNewline
+      setHistoryCursor(targetIdx)
+      updateEditor(() => ({ chars: nextChars, cursor: nextCursor }), { keepHistory: true })
+      return
+    }
+    if (key.downArrow) {
+      const lines = splitLines(cur.chars)
+      const { row, col } = findLinePosition(lines, cur.cursor)
+      // 多行文本且不在末行时，优先在文本内下移光标
+      if (lines.length > 1 && row < lines.length - 1) {
+        const targetLine = lines[row + 1]
+        updateEditor(
+          (prev) => ({ ...prev, cursor: targetLine.start + Math.min(col, targetLine.chars.length) }),
+          { keepHistory: true },
+        )
+        return
+      }
+
+      if (historyIdxRef.current === null) return
+
+      const history = historyRef.current
+      if (historyIdxRef.current < history.length - 1) {
+        const targetIdx = historyIdxRef.current + 1
+        const nextChars = Array.from(history[targetIdx])
+        setHistoryCursor(targetIdx)
+        updateEditor(() => ({ chars: nextChars, cursor: nextChars.length }), { keepHistory: true })
+      } else {
+        const draft = draftRef.current ?? { chars: [], cursor: 0 }
+        setHistoryCursor(null)
+        updateEditor(() => draft, { keepHistory: true })
+      }
       return
     }
     if (key.home || (key.ctrl && input === 'a')) {
@@ -240,7 +328,7 @@ export function MultilineInput({
         const lines = splitLines(prev.chars)
         const { row } = findLinePosition(lines, prev.cursor)
         return { ...prev, cursor: lines[row].start }
-      })
+      }, { keepHistory: true })
       return
     }
     if (key.end || (key.ctrl && input === 'e')) {
@@ -248,7 +336,7 @@ export function MultilineInput({
         const lines = splitLines(prev.chars)
         const { row } = findLinePosition(lines, prev.cursor)
         return { ...prev, cursor: lines[row].end }
-      })
+      }, { keepHistory: true })
       return
     }
 

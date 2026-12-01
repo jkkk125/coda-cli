@@ -19,6 +19,11 @@ export function getMemoryRoot(): string {
   return join(getCodaHome(), 'memory');
 }
 
+/** 终端输入框历史记录文件路径：~/.coda/input-history.json */
+export function getInputHistoryPath(): string {
+  return join(getCodaHome(), 'input-history.json');
+}
+
 /**
  * 向上查找最近的 .git 作为项目根目录边界（同时兼容普通目录和 git worktree 的 .git 文件）。
  * 找不到 .git 时回退到 startDir 本身；先尝试 realpath，避免 macOS 上 /tmp 与 /private/tmp 算出不同项目 key。

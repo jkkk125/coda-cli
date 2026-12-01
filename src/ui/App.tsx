@@ -27,6 +27,7 @@ import {
   saveTurn,
 } from '../session.ts'
 import { createActiveTurn, reduceAgentEvent } from './reducer.ts'
+import { appendInputHistory, loadInputHistory } from './inputHistory.ts'
 import type {
   ActiveTurn,
   HistoryEntry,
@@ -150,6 +151,8 @@ export function App({
   const [pendingInteraction, setPendingInteraction] = useState<PendingInteraction | null>(null)
   // 距离底部的偏移行数：0 表示自动贴底跟随最新输出，>0 表示用户向上翻阅历史
   const [scrollOffsetFromBottom, setScrollOffsetFromBottom] = useState(0)
+  // 输入历史由 App 持有（而非 MultilineInput 内部），避免弹窗切出卸载输入框时丢失
+  const [inputHistory, setInputHistory] = useState<string[]>(() => loadInputHistory())
 
   const [history, setHistory] = useState<HistoryEntry[]>(() =>
     initialNotices.map((notice, idx) => ({
@@ -302,8 +305,9 @@ export function App({
       const question = rawInput.trim()
       if (!question) return
 
-      // 提交新消息时自动回到对话底部
+      // 提交新消息时自动回到对话底部，并记录到输入历史
       setScrollOffsetFromBottom(0)
+      setInputHistory((prev) => appendInputHistory(prev, question))
       appendHistory({
         kind: 'user',
         id: makeId('user'),
@@ -441,6 +445,7 @@ export function App({
         ) : (
           <MultilineInput
             commands={commands}
+            inputHistory={inputHistory}
             disabled={isBusy}
             onSubmit={handleSubmit}
             onExit={exit}

@@ -4,11 +4,20 @@
 
 ## 安装与使用
 
-要求 **Node.js `>= 22.5.0`**（依赖内置 `node:sqlite`）。
+要求 **Node.js `>= 22.5.0`**（依赖内置 `node:sqlite`），支持 macOS、Linux 与 Windows（Windows 下 `run_shell` 自动使用 PowerShell）。
 
 ```bash
+# 使用 pnpm 全局安装（推荐）
 pnpm add -g @coda-ai/cli
-# 或 npm install -g @coda-ai/cli
+
+# 或使用 npm 全局安装
+npm install -g @coda-ai/cli
+
+# 升级到最新版本
+pnpm add -g @coda-ai/cli@latest
+
+# 不安装直接临时运行
+npx @coda-ai/cli
 ```
 
 在任意项目目录下直接启动：
@@ -49,6 +58,27 @@ node src/main.ts         # 本地直接启动
 pnpm run typecheck       # 类型检查（tsc --noEmit）
 pnpm run build           # 编译 src/ 到 dist/ 并拷贝 SQL 迁移
 ```
+
+## 发布流程
+
+本仓库通过 `.github/workflows/publish.yml` 配合 **npm Trusted Publishing（OIDC）** 自动发布到 npm 并生成 GitHub Release：
+
+- 日常 `git push` 推送代码到 `main` **不会**触发发布。
+- 仅推送以 `v` 开头的版本 tag（如 `v0.1.5`）时，才会触发 GitHub Actions 自动执行 `typecheck` → `build` → `npm publish --provenance` → 创建 GitHub Release。
+
+发布新版本步骤（先确保所有改动已 `git commit`，工作区干净）：
+
+```bash
+# 1. 递增版本号并自动创建提交与 v* tag（三选一）
+pnpm version patch   # 修订号 +1（0.1.4 -> 0.1.5，修 bug / 小改动）
+# pnpm version minor # 次版本号 +1（0.1.4 -> 0.2.0，新增功能）
+# pnpm version major # 主版本号 +1（0.1.4 -> 1.0.0，破坏性变更）
+
+# 2. 推送提交和对应的版本 tag，触发自动发布
+git push --follow-tags
+```
+
+> 提示：GitHub Actions 规定单次 push 超过 3 个 tag 时会静默跳过触发；如果本地积压了多个未推 tag，可改用 `git push origin vX.Y.Z` 单独推送目标版本 tag。
 
 ## 项目目标与协作方式
 

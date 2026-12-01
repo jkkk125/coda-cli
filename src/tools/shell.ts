@@ -1,14 +1,22 @@
 import pfs from 'node:fs/promises'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { defineFunctionTool } from './types.ts'
 import { WORKSPACE_ROOT } from './workspace.ts'
 
+const IS_WINDOWS = process.platform === 'win32'
 const DEFAULT_SHELL_TIMEOUT_MS = 60_000
 const MAX_SHELL_TIMEOUT_MS = 300_000
 const MAX_SHELL_OUTPUT_CHARS = 20_000
 const SHELL_KILL_GRACE_MS = 2_000
+
+/**
+ * Windows PowerShell 5.1 默认按系统 OEM 代码页（中文 Windows 为 GBK）输出，
+ * 提前把控制台与管道编码统一为无 BOM 的 UTF-8，避免中文文件名或报错信息乱码。
+ */
+const WINDOWS_UTF8_PREFIX =
+  'try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding } catch {}'
 
 type ShellResult = {
   cwd: string
@@ -26,7 +34,8 @@ function resolveShellCwd(cwd?: string): string {
   if (!raw) return WORKSPACE_ROOT
   if (isAbsolute(raw)) return resolve(raw)
   const target = resolve(WORKSPACE_ROOT, raw)
-  if (target !== WORKSPACE_ROOT && !target.startsWith(WORKSPACE_ROOT + sep)) {
+  const rel = relative(WORKSPACE_ROOT, target)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(
       `相对工作目录不能指向项目目录之外（${WORKSPACE_ROOT}），如需操作其他目录请传绝对路径，收到：${raw}`,
     )
@@ -34,9 +43,42 @@ function resolveShellCwd(cwd?: string): string {
   return target
 }
 
-/** 杀掉以 child 为组长的整个进程组；只 kill 父进程会留下 build/watch 之类的孙进程 */
+/** 按运行平台组装 shell 启动参数：Windows 用 powershell.exe，Unix 用 sh -c */
+function buildShellSpawnSpec(command: string): { file: string; args: string[] } {
+  if (IS_WINDOWS) {
+    return {
+      file: 'powershell.exe',
+      args: [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        `${WINDOWS_UTF8_PREFIX}\n${command}`,
+      ],
+    }
+  }
+  return {
+    file: 'sh',
+    args: ['-c', command],
+  }
+}
+
+/** 杀掉以 child 为根的整个子进程树；只 kill 壳进程会留下 build/watch 之类的孙进程 */
 function killChildTree(child: ChildProcess) {
   if (child.pid === undefined) return
+  if (IS_WINDOWS) {
+    // Windows 没有 POSIX 负 PID 进程组语义，用 taskkill /T 递归终止整棵子进程树
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    killer.on('error', () => {
+      child.kill()
+    })
+    return
+  }
   try {
     process.kill(-child.pid, 'SIGKILL')
   } catch (error) {
@@ -59,11 +101,13 @@ async function runShellCommand(
     Math.max(Math.trunc(options.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS), 1_000),
     MAX_SHELL_TIMEOUT_MS,
   )
+  const spec = buildShellSpawnSpec(command)
 
   return await new Promise<ShellResult>((resolvePromise, rejectPromise) => {
-    const child = spawn('sh', ['-c', command], {
+    const child = spawn(spec.file, spec.args, {
       cwd,
-      detached: true, // 自成进程组，超时时可以整组杀掉
+      detached: !IS_WINDOWS, // Unix 下自成进程组以便整组杀掉；Windows 保持 false 避免弹出黑框
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'], // stdin 置空，交互式命令会直接失败而不是挂住
     })
 
@@ -143,19 +187,35 @@ function formatShellResult(result: ShellResult): string {
   return lines.join('\n')
 }
 
+const SHELL_TOOL_DESCRIPTION = IS_WINDOWS
+  ? [
+      '在用户的本地 Windows 项目里执行一条 PowerShell 命令（powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass，UTF-8 输出），返回 stdout、stderr 和退出码。',
+      '限制与约定：',
+      '- 每条命令都在全新进程里执行，`cd` 不会保留到下一次调用；请用 cwd 参数，或使用绝对路径；注意 Windows PowerShell 5.1 不支持 `&&`，串联命令请用 `;` 或 `if ($?) { ... }`。',
+      '- 默认在当前项目目录下执行；要操作项目外的目录，cwd 或命令里请直接写绝对路径。',
+      '- 不要执行交互式命令（不带 -m 的 git commit、等待 Read-Host / stdin 的程序），它们会立即失败。',
+      '- 读取文件内容优先用 read_file（会校验路径并给出更明确的错误），修改文件用 apply_patch，不要用 shell 重写整份文件。',
+      '- 输出上限 20000 字符，超出会被截断；看大文件请配合 Get-Content -TotalCount / -Tail 或 Select-String。',
+    ].join('\n')
+  : [
+      '在用户的本地项目里执行一条 shell 命令（sh -c，非交互），返回 stdout、stderr 和退出码。',
+      '限制与约定：',
+      '- 每条命令都在全新进程里执行，`cd` 不会保留到下一次调用；请用 cwd 参数，或用绝对路径 / `&&` 串联。',
+      '- 默认在当前项目目录下执行；要操作项目外的目录，cwd 或命令里请直接写绝对路径。',
+      '- 不要执行交互式命令（vim、less、top、不带 -m 的 git commit、等待 stdin 的程序），它们会立即失败。',
+      '- 读取文件内容优先用 read_file（会校验路径并给出更明确的错误），修改文件用 apply_patch，不要用 shell 重写整份文件。',
+      '- 输出上限 20000 字符，超出会被截断；看大文件请配合 head / tail / grep。',
+    ].join('\n')
+
+const COMMAND_PARAM_DESCRIPTION = IS_WINDOWS
+  ? '要执行的完整 PowerShell 命令，例如 `git status --short` 或 `Get-ChildItem src`'
+  : '要执行的完整命令，例如 `git status --short` 或 `ls -la src`'
+
 export const runShellTool = defineFunctionTool({
   name: 'run_shell',
-  description: [
-    '在用户的本地项目里执行一条 shell 命令（sh -c，非交互），返回 stdout、stderr 和退出码。',
-    '限制与约定：',
-    '- 每条命令都在全新进程里执行，`cd` 不会保留到下一次调用；请用 cwd 参数，或用绝对路径 / `&&` 串联。',
-    '- 默认在当前项目目录下执行；要操作项目外的目录，cwd 或命令里请直接写绝对路径。',
-    '- 不要执行交互式命令（vim、less、top、不带 -m 的 git commit、等待 stdin 的程序），它们会立即失败。',
-    '- 读取文件内容优先用 read_file（会校验路径并给出更明确的错误），修改文件用 apply_patch，不要用 shell 重写整份文件。',
-    '- 输出上限 20000 字符，超出会被截断；看大文件请配合 head / tail / grep。',
-  ].join('\n'),
+  description: SHELL_TOOL_DESCRIPTION,
   parameters: z.object({
-    command: z.string().describe('要执行的完整命令，例如 `git status --short` 或 `ls -la src`'),
+    command: z.string().describe(COMMAND_PARAM_DESCRIPTION),
     cwd: z.string().nullable().describe('工作目录。默认用 null（项目根）；相对路径以项目根为基准且不能跳出项目，当前目录写作字符串 "."（带引号），不要写裸的 .；绝对路径可指向项目外'),
     timeout_ms: z.number().nullable().describe('超时毫秒数，默认 60000，最大 300000'),
   }),

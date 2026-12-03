@@ -19,7 +19,7 @@ type WelcomeCardProps = {
 
 /**
  * 顶部欢迎卡片（宽终端两栏排布，窄终端自动单栏堆叠）。
- * 位于可滚动对话区最顶端，会随对话增长自然向上滚出视口。
+ * 启动时通过 `<Static>` 写入终端主屏幕，随对话增长自然进入终端原生回滚缓冲区。
  */
 export function WelcomeCard({ version, modelLabel, cwd, columns }: WelcomeCardProps) {
   const isWide = columns >= 76
@@ -83,7 +83,7 @@ export function WelcomeCard({ version, modelLabel, cwd, columns }: WelcomeCardPr
           <Box marginTop={1} flexDirection="column">
             <Text color="cyanBright" bold>Shortcuts</Text>
             <Text dimColor>Enter 发送 · Shift+Enter / Ctrl+J 换行 · ↑↓ 切换历史输入</Text>
-            <Text dimColor>PgUp / PgDn 或 Shift+↑↓ 翻阅对话 · Ctrl+C 清空或退出</Text>
+            <Text dimColor>终端原生滚轮翻阅与左键拖选复制 · Ctrl+C 清空或退出</Text>
           </Box>
         </Box>
       </Box>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
+  Static,
   Text,
   useApp,
   useBoxMetrics,
@@ -34,6 +35,7 @@ import type {
   HistoryEntry,
   NoticeLevel,
   PendingInteraction,
+  TurnBlock,
   UsageSnapshot,
 } from './types.ts'
 import { McpPanel } from './components/McpPanel.tsx'
@@ -56,6 +58,16 @@ export type AppProps = {
   loadRuntime: () => Promise<AgentRuntime | null>
   mcpManager: McpManager
 }
+
+type StaticEntry =
+  | {
+      kind: 'welcome'
+      id: 'welcome'
+      version: string
+      modelLabel: string | null
+      cwd: string
+    }
+  | HistoryEntry
 
 function formatModelLabel(runtime: AgentRuntime | null): string | null {
   if (!runtime) return null
@@ -94,11 +106,27 @@ function formatTurnBusyLabel(turn: ActiveTurn): string {
   }
 }
 
-function HistoryItemView({ item }: { item: HistoryEntry }) {
+/**
+ * 写入 Ink `<Static>` 的单条永久记录（只渲染一次并直接沉淀到终端原生 scrollback）。
+ * 因 `<Static>` 内部采用 `position: absolute`，显式传入 `width={columns}` 确保卡片与长文本按终端宽度排版。
+ */
+function StaticItemView({ item, columns }: { item: StaticEntry; columns: number }) {
   switch (item.kind) {
+    case 'welcome':
+      return (
+        <Box flexDirection="column" width={columns} paddingX={1} marginTop={1}>
+          <WelcomeCard
+            version={item.version}
+            modelLabel={item.modelLabel}
+            cwd={item.cwd}
+            columns={Math.max(40, columns - 2)}
+          />
+        </Box>
+      )
+
     case 'user':
       return (
-        <Box marginTop={1} marginBottom={0}>
+        <Box flexDirection="column" width={columns} paddingX={1} marginTop={1}>
           <Text>
             <Text color="greenBright" bold>你 › </Text>
             {item.text}
@@ -107,11 +135,15 @@ function HistoryItemView({ item }: { item: HistoryEntry }) {
       )
 
     case 'assistant_turn':
-      return <TurnView blocks={item.blocks} isLive={false} usage={item.usage} />
+      return (
+        <Box flexDirection="column" width={columns} paddingX={1}>
+          <TurnView blocks={item.blocks} isLive={false} usage={item.usage} />
+        </Box>
+      )
 
     case 'notice':
       return (
-        <Box marginY={0}>
+        <Box flexDirection="column" width={columns} paddingX={1}>
           <Text color={noticeColor(item.level)}>{item.text}</Text>
         </Box>
       )
@@ -119,11 +151,42 @@ function HistoryItemView({ item }: { item: HistoryEntry }) {
 }
 
 /**
- * 全屏（Alternate Screen）三段式 TUI 主组件：
- * - 外层占满当前终端尺寸（columns × rows）；
- * - 中间为弹性可滚动对话视口（flexGrow=1 + overflow="hidden" + contentOffsetY），
- *   顶部放欢迎卡片，内容少时自然顶对齐，内容超出视口时默认贴底跟随流式输出；
- * - 底部固定输入框（`/` 补全菜单在其上方弹出）、交互表单弹窗与状态栏。
+ * 主屏幕模式下的动态流式输出保护视口：
+ * - 未超出 `maxHeight` 时按自然高度渲染，零裁剪、零多余空行；
+ * - 单次流式回复极长超过 `maxHeight` 时自动贴底跟随尾部，避免动态帧超过终端行数触发全清屏并在 scrollback 中留下重复行；
+ * - 回合定稿后完整内容一次性写入 `<Static>`，交由终端原生滚动与选字复制。
+ */
+function LiveTurnViewport({ blocks, maxHeight }: { blocks: TurnBlock[]; maxHeight: number }) {
+  const contentRef = useRef<DOMElement | null>(null)
+  const contentMetrics = useBoxMetrics(contentRef)
+  const hiddenLines = Math.max(0, contentMetrics.height - maxHeight)
+
+  return (
+    <Box flexDirection="column" paddingX={1}>
+      {hiddenLines > 0 ? (
+        <Text dimColor>
+          … 流式输出超出当前窗口（已收起上方 {hiddenLines} 行，生成完成后完整写入历史）
+        </Text>
+      ) : null}
+      <Box
+        flexDirection="column"
+        maxHeight={maxHeight}
+        overflow="hidden"
+        contentOffsetY={hiddenLines}
+      >
+        <Box ref={contentRef} flexDirection="column" flexShrink={0}>
+          <TurnView blocks={blocks} isLive />
+        </Box>
+      </Box>
+    </Box>
+  )
+}
+
+/**
+ * 主屏幕（Primary Screen）流式 TUI 主组件：
+ * - 顶部欢迎卡片、用户输入、命令通知与已定稿助手回合通过 `<Static>` 永久沉淀到终端原生缓冲区，
+ *   保留终端原生丝滑滚动、左键拖选复制与原生搜索；
+ * - 底部动态区仅承载当前正在生成的流式回合（带高度防溢出保护）、输入框 / 交互弹窗与单行状态栏。
  */
 export function App({
   version,
@@ -138,11 +201,6 @@ export function App({
   const nextIdRef = useRef(1)
   const makeId = useCallback((prefix: string) => `${prefix}-${nextIdRef.current++}`, [])
 
-  const viewportRef = useRef<DOMElement | null>(null)
-  const contentRef = useRef<DOMElement | null>(null)
-  const viewportMetrics = useBoxMetrics(viewportRef)
-  const contentMetrics = useBoxMetrics(contentRef)
-
   // 用 ref 持有可变进程态，避免异步命令或流式回调里读到旧闭包
   const runtimeRef = useRef<AgentRuntime | null>(initialRuntime)
   const sessionIdRef = useRef<string | undefined>(undefined)
@@ -156,28 +214,27 @@ export function App({
   const [pendingInteraction, setPendingInteraction] = useState<PendingInteraction | null>(null)
   const [mcpPanelOpen, setMcpPanelOpen] = useState(false)
   const [mcpSummary, setMcpSummary] = useState<McpManagerSummary>(() => mcpManager.getSummary())
-  // 距离底部的偏移行数：0 表示自动贴底跟随最新输出，>0 表示用户向上翻阅历史
-  const [scrollOffsetFromBottom, setScrollOffsetFromBottom] = useState(0)
   // 输入历史由 App 持有（而非 MultilineInput 内部），避免弹窗切出卸载输入框时丢失
   const [inputHistory, setInputHistory] = useState<string[]>(() => loadInputHistory())
 
-  const [history, setHistory] = useState<HistoryEntry[]>(() =>
-    initialNotices.map((notice, idx) => ({
+  const [staticEntries, setStaticEntries] = useState<StaticEntry[]>(() => [
+    {
+      kind: 'welcome',
+      id: 'welcome',
+      version,
+      modelLabel: formatModelLabel(initialRuntime),
+      cwd,
+    },
+    ...initialNotices.map((notice, idx) => ({
       kind: 'notice' as const,
       id: `init-${idx}`,
       level: notice.level,
       text: notice.text,
     })),
-  )
-
-  const viewportHeight = viewportMetrics.clientHeight
-  const contentHeight = contentMetrics.height
-  const maxScrollTop = Math.max(0, contentHeight - viewportHeight)
-  const clampedScrollOffset = Math.min(scrollOffsetFromBottom, maxScrollTop)
-  const scrollTop = Math.max(0, maxScrollTop - clampedScrollOffset)
+  ])
 
   const appendHistory = useCallback((entry: HistoryEntry) => {
-    setHistory((prev) => [...prev, entry])
+    setStaticEntries((prev) => [...prev, entry])
   }, [])
 
   const appendNotice = useCallback(
@@ -324,40 +381,19 @@ export function App({
   const commands = useMemo(() => getAllCommands(), [])
   const isBusy = activeTurn !== null || taskLabel !== null || pendingInteraction !== null || mcpPanelOpen
 
-  // 全局视口滚动（PgUp/PgDn / Shift+↑↓）以及忙碌态下的 Ctrl+C 退出
+  // 忙碌态下（输入框禁用时）接管 Ctrl+C，确保随时可以优雅退出
   useInput((input, key) => {
     if (key.eventType === 'release') return
-
-    if (isBusy && key.ctrl && input === 'c') {
+    if (key.ctrl && input === 'c') {
       exit()
-      return
     }
-
-    const pageStep = Math.max(3, Math.floor(viewportHeight * 0.7))
-    if (key.pageUp) {
-      setScrollOffsetFromBottom((prev) => Math.min(maxScrollTop, Math.min(prev, maxScrollTop) + pageStep))
-      return
-    }
-    if (key.pageDown) {
-      setScrollOffsetFromBottom((prev) => Math.max(0, Math.min(prev, maxScrollTop) - pageStep))
-      return
-    }
-    if (key.shift && key.upArrow) {
-      setScrollOffsetFromBottom((prev) => Math.min(maxScrollTop, Math.min(prev, maxScrollTop) + 3))
-      return
-    }
-    if (key.shift && key.downArrow) {
-      setScrollOffsetFromBottom((prev) => Math.max(0, Math.min(prev, maxScrollTop) - 3))
-    }
-  }, { isActive: !pendingInteraction && !mcpPanelOpen })
+  }, { isActive: isBusy && !pendingInteraction && !mcpPanelOpen })
 
   const handleSubmit = useCallback(
     async (rawInput: string) => {
       const question = rawInput.trim()
       if (!question) return
 
-      // 提交新消息时自动回到对话底部，并记录到输入历史
-      setScrollOffsetFromBottom(0)
       setInputHistory((prev) => appendInputHistory(prev, question))
       appendHistory({
         kind: 'user',
@@ -430,7 +466,7 @@ export function App({
           },
         })
 
-        // 回合定稿：转入历史列表（思考过程自动折叠），清空流式态
+        // 回合定稿：写入 <Static> 历史流（思考过程自动折叠），清空动态流式区
         appendHistory({
           kind: 'assistant_turn',
           id: currentTurn.id,
@@ -462,33 +498,20 @@ export function App({
       ? formatTurnBusyLabel(activeTurn)
       : taskLabel
 
-  return (
-    <Box flexDirection="column" width={columns} height={rows}>
-      <Box
-        ref={viewportRef}
-        flexGrow={1}
-        flexShrink={1}
-        flexBasis={0}
-        flexDirection="column"
-        paddingX={1}
-        overflow="hidden"
-        contentOffsetY={scrollTop}
-      >
-        <Box ref={contentRef} flexDirection="column" flexShrink={0} paddingTop={1} paddingBottom={1}>
-          <WelcomeCard
-            version={version}
-            modelLabel={modelLabel}
-            cwd={cwd}
-            columns={Math.max(40, columns - 2)}
-          />
-          {history.map((item) => (
-            <HistoryItemView key={item.id} item={item} />
-          ))}
-          {activeTurn ? <TurnView blocks={activeTurn.blocks} isLive /> : null}
-        </Box>
-      </Box>
+  // 为底部禁用输入框（3 行）+ 状态栏（1 行）+ 折叠提示（1 行）+ 安全边距（2 行）预留空间
+  const maxLiveTurnHeight = Math.max(4, rows - 7)
 
-      <Box flexDirection="column" flexShrink={0}>
+  return (
+    <Box flexDirection="column" width={columns}>
+      <Static items={staticEntries}>
+        {(item) => <StaticItemView key={item.id} item={item} columns={columns} />}
+      </Static>
+
+      {activeTurn ? (
+        <LiveTurnViewport blocks={activeTurn.blocks} maxHeight={maxLiveTurnHeight} />
+      ) : null}
+
+      <Box flexDirection="column">
         {mcpPanelOpen ? (
           <Box paddingX={1}>
             <McpPanel
@@ -516,7 +539,6 @@ export function App({
           sessionName={sessionName}
           latestUsage={latestUsage}
           busyLabel={busyLabel}
-          scrollOffsetFromBottom={clampedScrollOffset}
           mcpSummary={mcpSummary}
         />
       </Box>

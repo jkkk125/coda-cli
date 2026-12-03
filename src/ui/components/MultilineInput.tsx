@@ -61,7 +61,7 @@ type MultilineInputProps = {
  * - 支持 Enter 发送、Shift+Enter / Option+Enter / Ctrl+J / 行尾 `\` 换行与括号粘贴（usePaste）；
  * - 支持 UTF-8 安全光标移动；
  * - 支持 ↑↓ 在历史输入间切换（多行内先移动行光标，到首/末行边界时切历史，并自动保留未发送草稿）；
- * - 输入 `/` 时在输入框**上方**弹出命令补全列表，避免在全屏底部被终端底边截断。
+ * - 输入 `/` 时在输入框**上方**弹出命令补全列表，避免在终端底部被底边截断。
  */
 export function MultilineInput({
   commands,
@@ -140,7 +140,7 @@ export function MultilineInput({
   useInput((input, key) => {
     if (key.eventType === 'release') return
 
-    // PageUp / PageDown 与 Shift+↑↓ 交由全屏视口滚动处理
+    // 忽略翻页键与 Shift+↑↓，避免在输入框内误触发历史切换
     if (key.pageUp || key.pageDown || (key.shift && (key.upArrow || key.downArrow))) {
       return
     }

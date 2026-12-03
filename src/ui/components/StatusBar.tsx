@@ -9,7 +9,6 @@ type StatusBarProps = {
   sessionName: string | null
   latestUsage: UsageSnapshot | null
   busyLabel: string | null
-  scrollOffsetFromBottom?: number
   mcpSummary?: McpManagerSummary
 }
 
@@ -39,13 +38,12 @@ function renderMcpBadge(summary: McpManagerSummary) {
   return <Text dimColor>MCP: 0/{summary.total}</Text>
 }
 
-/** 底部固定单行状态栏：展示运行状态、当前模型、会话名、MCP 概览、滚屏偏移与最近一轮 token / cache 命中率 */
+/** 底部单行状态栏：展示运行状态、当前模型、会话名、MCP 概览与最近一轮 token / cache 命中率 */
 export function StatusBar({
   modelLabel,
   sessionName,
   latestUsage,
   busyLabel,
-  scrollOffsetFromBottom = 0,
   mcpSummary,
 }: StatusBarProps) {
   return (
@@ -71,14 +69,10 @@ export function StatusBar({
       </Box>
 
       <Box gap={2} flexShrink={0}>
-        {scrollOffsetFromBottom > 0 ? (
-          <Text color="yellowBright">
-            ↑ 距底部 {scrollOffsetFromBottom} 行 (PgDn)
-          </Text>
-        ) : latestUsage ? (
+        {latestUsage ? (
           <Text dimColor>{formatUsageInline(latestUsage)}</Text>
         ) : (
-          <Text dimColor>/help · PgUp/PgDn 滚动</Text>
+          <Text dimColor>/help 查看命令</Text>
         )}
       </Box>
     </Box>

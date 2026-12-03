@@ -15,10 +15,10 @@
 
 本仓库是一个用 TypeScript 编写、可发布到 npm（`@coda-ai/cli`，命令名 `coda`）的本地命令行 agent。
 
-- `src/main.ts`：CLI 入口（含 `#!/usr/bin/env node`）。加载当前激活模型配置、组装运行时与工具表、启动 Ink 全屏（Alternate Screen）TUI 并在退出后收尾后台任务。
+- `src/main.ts`：CLI 入口（含 `#!/usr/bin/env node`）。加载当前激活模型配置、组装运行时与工具表、启动 Ink 主屏幕（Primary Screen）流式 TUI 并在退出后收尾后台任务。
 - `src/loop.ts`：agent 循环 `ask()`（请求模型 → 执行工具 → 再请求）。依赖全部由参数传入，自己不打印、不落库，通过 `onEvent` 回调对外发事件。
 - `src/prompt.ts`：组装系统提示（含 `skills.ts` 读出的 skills 摘要与 `memory/store.ts` 提供的 L1 长期记忆热索引），在每次构建运行时冻结以保护 Prompt Cache。
-- `src/ui/`：Ink 全屏流式 TUI 层（`types.ts` UI 状态模型、`reducer.ts` 将 `AgentEvent` 归约为 UI 状态、`App.tsx` 全屏布局与滚动视口主控、`components/` 下的 `WelcomeCard`、`MultilineInput`、`PromptOverlay`、`TurnView`、`StatusBar`、`Spinner`）。
+- `src/ui/`：Ink 主屏幕流式 TUI 层（`types.ts` UI 状态模型、`reducer.ts` 将 `AgentEvent` 归约为 UI 状态、`App.tsx` 基于 `<Static>` 历史流与防溢出底部动态区的主控、`components/` 下的 `WelcomeCard`、`MultilineInput`、`PromptOverlay`、`McpPanel`、`TurnView`、`StatusBar`、`Spinner`）。
 - `src/session.ts`：会话持久化（读历史、存一轮对话、新建会话、起标题、压缩摘要落库、usage 记账）；`src/types.ts` 放循环和持久化共用的类型。
 - `src/compact.ts`：手动全量压缩 `/compact` 的摘要生成与消息转换逻辑。
 - `src/config.ts`：SQLite 供应商（`providers`）与模型（`models`）配置的 CRUD、API Key 脱敏及原子切换当前激活模型。

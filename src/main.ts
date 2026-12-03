@@ -104,8 +104,8 @@ async function main() {
       mcpManager,
     }),
     {
-      // 进入终端备用全屏画布（退出后自动恢复原终端）；非交互/管道模式下 Ink 会自动回退
-      alternateScreen: true,
+      // 使用主屏幕（Primary Screen）+ <Static>：保留终端原生丝滑滚动、鼠标左键拖选复制与原生搜索
+      alternateScreen: false,
       // 交由输入框与弹窗自行接管 Ctrl+C（清空输入 / 取消弹窗 / 优雅退出）
       exitOnCtrlC: false,
       // Ink 8 增量行级重绘：流式输出时仅更新变化行，减少终端闪烁

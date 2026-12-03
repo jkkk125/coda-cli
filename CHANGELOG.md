@@ -2,6 +2,28 @@
 
 按日期倒序，新记录写在最前面。每条记：改了什么、为什么、怎么验证、哪些还没验证。
 
+## 2026-12-03
+
+### Changed
+
+- TUI 架构由全屏 Alternate Screen 切回主屏幕（Primary Screen）+ Ink `<Static>`：
+  - `src/main.ts` 将 `render()` 选项改为 `alternateScreen: false`，不再接管备用屏幕和终端鼠标上报，把滚动、左键拖选复制与 `Cmd+F` 搜索完整交还给终端原生缓冲区。
+  - `src/ui/App.tsx` 移除手动滚屏状态（`scrollOffsetFromBottom`、`contentOffsetY` 主视口、`PgUp`/`PgDn`/`Shift+↑↓` 滚屏监听），改为用 `<Static>` 永久输出 `WelcomeCard`、初始提示、用户输入、命令通知与定稿的助手回合（显式传 `width={columns}` 抵消 `<Static>` 内部 `position: absolute` 导致的宽度收缩）。
+  - `src/ui/App.tsx` 新增 `LiveTurnViewport`：流式回复未超出终端剩余高度时按自然高度渲染；单次流式回复极长超出窗口高度时自动贴底裁剪并提示上方已收起行数，防止动态帧超过终端行数触发 Ink 全清屏并向 scrollback 重复印出旧行，定稿后再一次性完整写入 `<Static>`。
+  - `src/ui/components/StatusBar.tsx`、`WelcomeCard.tsx`、`MultilineInput.tsx`、`src/ui/types.ts` 与 `AGENTS.md` 同步清理过时的全屏滚屏 prop、文案与文档说明。
+
+### 学到的 / 设计取舍
+
+- **为什么从 Alternate Screen 退回 Primary Screen + `<Static>`**：在 Alternate Screen 下，终端没有原生 scrollback——不开鼠标上报时终端会通过 Alternate Scroll 把滚轮翻译成 `↑`/`↓` 误触发输入框历史；开了 SGR 鼠标上报（`?1000h`）虽能区分滚轮与方向键，但终端协议会把左键拖拽一起拦截导致无法直接选字复制，且字符行级重绘无法匹敌终端原生的 60/120Hz 惯性滚动。由于本项目的历史回合本就是定稿即不可变，切回 Primary Screen + `<Static>` 能一次性根治滚动丝滑度、触控板不误触输入历史与原生选字复制三个痛点（代价仅是退出后历史留在终端 scrollback 中）。
+- **Primary Screen 下两个容易踩的 Ink 8 细节**：① `<Static>` 内部样式含 `position: 'absolute'`，子元素若不显式传 `width={columns}` 会收缩到内容宽度，导致边框卡片变窄；② 当动态区（`activeTurn`）流式输出超出终端行数时，Ink 会退回 `homeAndEraseDown` 清屏重画，每次新 token 都会把顶部的溢出流式行再次推入 scrollback 产生重复副本，因此必须对动态流式区做 `maxHeight` 贴底保护，定稿后再完整刷入 `<Static>`。
+
+### 验证
+
+- `pnpm run typecheck`、`pnpm run build` 与 `npm pack --dry-run`（tarball 64 个文件 / 97.5 kB）通过。
+- 端到端自动化测试通过（使用临时 `CODA_HOME`）：验证未输出 `\x1b[?1049h`（Alternate Screen）与 `\x1b[?1000h`（鼠标上报）、`WelcomeCard`/用户输入/`/help` 仅写入 `<Static>` 一次、`↑`/`↓` 正常切换历史输入与恢复草稿；模拟 25 行超长流式回复在 14 行窗口下零次触发 `homeAndEraseDown` 全清屏、流式期显示折叠提示、定稿后首末行完整落入 `<Static>`。
+- 真实 PTY 启动 `dist/main.js` 执行 `/help` 与 `/exit`（退出码 `0`）验证通过。
+- 尚未在真实长对话 + 多轮工具调用下手工体验 macOS 终端里的触控板惯性滚动与拖选复制手感。
+
 ## 2026-12-01
 
 ### Added

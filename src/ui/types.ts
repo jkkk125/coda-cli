@@ -71,7 +71,7 @@ export type ActiveTurn = {
   latestUsage: UsageSnapshot | null
 }
 
-/** 写入全屏对话视口的历史条目 */
+/** 写入 `<Static>` 历史流的单条记录 */
 export type HistoryEntry =
   | {
       kind: 'user'

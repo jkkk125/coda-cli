@@ -19,6 +19,18 @@ export function getMemoryRoot(): string {
   return join(getCodaHome(), 'memory');
 }
 
+/** 全局 MCP 配置文件路径：~/.coda/mcp.json */
+export function getGlobalMcpConfigPath(): string {
+  return join(getCodaHome(), 'mcp.json');
+}
+
+/** 项目级 MCP 配置文件路径：<projectRoot>/.agents/mcp.json */
+export function getProjectMcpConfigPath(
+  projectRoot: string = resolveProjectRoot(),
+): string {
+  return join(projectRoot, '.agents', 'mcp.json');
+}
+
 /** 终端输入框历史记录文件路径：~/.coda/input-history.json */
 export function getInputHistoryPath(): string {
   return join(getCodaHome(), 'input-history.json');

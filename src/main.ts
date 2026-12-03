@@ -6,8 +6,9 @@ import { createElement } from 'react'
 import { render } from 'ink'
 import { OpenAI } from 'openai'
 import { buildToolRegistry } from './tools/registry.ts'
-// import { connectSharedMcp } from './tools/registry.ts'
 import type { AgentTool } from './tools/types.ts'
+import { buildMcpAgentTools } from './mcp/bridge.ts'
+import { McpManager } from './mcp/manager.ts'
 import { buildInstructions } from './prompt.ts'
 import { getActiveModelConfig, type ActiveModelConfig } from './config.ts'
 import {
@@ -48,20 +49,30 @@ async function createRuntime(
 }
 
 async function main() {
-  // 暂时注释掉内置 MCP 连接，避免启动强依赖外网（后续改为用户可配置）
-  // const mcp = await connectSharedMcp()
-  const mcp: { tools: AgentTool[]; close: () => Promise<void> } = {
-    tools: [],
-    close: async () => {},
-  }
+  const version = readCliVersion()
+  const mcpManager = new McpManager({
+    clientInfo: { name: 'coda', version },
+  })
 
   const loadRuntime = async (): Promise<AgentRuntime | null> => {
     const active = getActiveModelConfig()
-    return active ? createRuntime(active, mcp.tools) : null
+    return active ? createRuntime(active, buildMcpAgentTools(mcpManager)) : null
   }
 
   const initialRuntime = await loadRuntime()
   const initialNotices: InitialNotice[] = []
+
+  const mcpIssues = mcpManager.getConfigIssues()
+  if (mcpIssues.length > 0) {
+    const summary = mcpIssues
+      .slice(0, 3)
+      .map((issue) => `${issue.serverName ? `[${issue.serverName}] ` : ''}${issue.message}`)
+      .join('；')
+    initialNotices.push({
+      level: 'warn',
+      text: `检测到 ${mcpIssues.length} 条 MCP 配置问题：${summary}（输入 /mcp 查看详情）`,
+    })
+  }
 
   if (initialRuntime) {
     // 启动兜底：同进程异步顺手整理上次残留的 inbox 碎片，不阻塞启动，也不改动当前已冻结的 instructions
@@ -85,11 +96,12 @@ async function main() {
 
   const instance = render(
     createElement(App, {
-      version: readCliVersion(),
+      version,
       cwd: process.cwd(),
       initialRuntime,
       initialNotices,
       loadRuntime,
+      mcpManager,
     }),
     {
       // 进入终端备用全屏画布（退出后自动恢复原终端）；非交互/管道模式下 Ink 会自动回退
@@ -112,7 +124,7 @@ async function main() {
       process.stdout.write(styleText('blueBright', '正在等待进行中的后台记忆整理完成...\n'))
       await waitForBackgroundConsolidation()
     }
-    await mcp.close()
+    await mcpManager.closeAll()
   }
 }
 

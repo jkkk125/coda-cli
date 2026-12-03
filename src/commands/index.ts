@@ -1,5 +1,6 @@
 import { compactCommand } from './compact.ts'
 import { contextCommand } from './context.ts'
+import { mcpCommand } from './mcp.ts'
 import { memoryCommand } from './memory.ts'
 import { modelCommand } from './model.ts'
 import { sessionCommand } from './session.ts'
@@ -16,6 +17,7 @@ const exitCommand: SlashCommand = {
 
 const commands: SlashCommand[] = [
   modelCommand,
+  mcpCommand,
   sessionCommand,
   contextCommand,
   compactCommand,

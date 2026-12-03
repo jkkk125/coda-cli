@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
   Text,
@@ -19,6 +19,7 @@ import type {
   SelectOptions,
 } from '../commands/types.ts'
 import { ask } from '../loop.ts'
+import type { McpManager, McpManagerSummary } from '../mcp/manager.ts'
 import {
   createSession,
   generateSessionNameByQuestion,
@@ -35,6 +36,7 @@ import type {
   PendingInteraction,
   UsageSnapshot,
 } from './types.ts'
+import { McpPanel } from './components/McpPanel.tsx'
 import { MultilineInput } from './components/MultilineInput.tsx'
 import { PromptOverlay } from './components/PromptOverlay.tsx'
 import { StatusBar } from './components/StatusBar.tsx'
@@ -52,6 +54,7 @@ export type AppProps = {
   initialRuntime: AgentRuntime | null
   initialNotices: InitialNotice[]
   loadRuntime: () => Promise<AgentRuntime | null>
+  mcpManager: McpManager
 }
 
 function formatModelLabel(runtime: AgentRuntime | null): string | null {
@@ -128,6 +131,7 @@ export function App({
   initialRuntime,
   initialNotices,
   loadRuntime,
+  mcpManager,
 }: AppProps) {
   const { exit } = useApp()
   const { columns, rows } = useWindowSize()
@@ -142,6 +146,7 @@ export function App({
   // 用 ref 持有可变进程态，避免异步命令或流式回调里读到旧闭包
   const runtimeRef = useRef<AgentRuntime | null>(initialRuntime)
   const sessionIdRef = useRef<string | undefined>(undefined)
+  const mcpPanelResolverRef = useRef<(() => void) | null>(null)
 
   const [modelLabel, setModelLabel] = useState<string | null>(() => formatModelLabel(initialRuntime))
   const [sessionName, setSessionName] = useState<string | null>(null)
@@ -149,6 +154,8 @@ export function App({
   const [activeTurn, setActiveTurn] = useState<ActiveTurn | null>(null)
   const [taskLabel, setTaskLabel] = useState<string | null>(null)
   const [pendingInteraction, setPendingInteraction] = useState<PendingInteraction | null>(null)
+  const [mcpPanelOpen, setMcpPanelOpen] = useState(false)
+  const [mcpSummary, setMcpSummary] = useState<McpManagerSummary>(() => mcpManager.getSummary())
   // 距离底部的偏移行数：0 表示自动贴底跟随最新输出，>0 表示用户向上翻阅历史
   const [scrollOffsetFromBottom, setScrollOffsetFromBottom] = useState(0)
   // 输入历史由 App 持有（而非 MultilineInput 内部），避免弹窗切出卸载输入框时丢失
@@ -184,6 +191,49 @@ export function App({
     },
     [appendHistory, makeId],
   )
+
+  const reloadRuntime = useCallback(async () => {
+    const next = await loadRuntime()
+    runtimeRef.current = next
+    setModelLabel(formatModelLabel(next))
+  }, [loadRuntime])
+
+  // 订阅 McpManager 变化以实时刷新状态栏，并在 TUI 挂载后后台并发连接已启用的 MCP（不阻塞冷启动）
+  useEffect(() => {
+    const unsubscribe = mcpManager.subscribe(() => {
+      setMcpSummary(mcpManager.getSummary())
+    })
+
+    let cancelled = false
+    if (mcpManager.getSummary().enabled > 0) {
+      void mcpManager
+        .connectAllEnabled()
+        .then(async () => {
+          if (cancelled) return
+          await reloadRuntime()
+          const s = mcpManager.getSummary()
+          if (s.error > 0) {
+            appendNotice(
+              'warn',
+              `MCP 启动连接完成：成功 ${s.connected}/${s.enabled}，失败 ${s.error}（输入 /mcp 查看日志）`,
+            )
+          }
+        })
+        .catch(() => {})
+    }
+
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [appendNotice, mcpManager, reloadRuntime])
+
+  const closeMcpPanel = useCallback(() => {
+    setMcpPanelOpen(false)
+    const resolve = mcpPanelResolverRef.current
+    mcpPanelResolverRef.current = null
+    resolve?.()
+  }, [])
 
   const commandUI = useMemo<CommandUI>(() => ({
     info: (text) => appendNotice('info', text),
@@ -231,6 +281,11 @@ export function App({
           },
         })
       }),
+    openMcpPanel: () =>
+      new Promise<void>((resolve) => {
+        mcpPanelResolverRef.current = resolve
+        setMcpPanelOpen(true)
+      }),
   }), [appendNotice])
 
   const commandCtx = useMemo<CommandContext>(() => ({
@@ -263,15 +318,11 @@ export function App({
         .catch(() => {})
     },
     getRuntime: () => runtimeRef.current,
-    reloadRuntime: async () => {
-      const next = await loadRuntime()
-      runtimeRef.current = next
-      setModelLabel(formatModelLabel(next))
-    },
-  }), [commandUI, loadRuntime])
+    reloadRuntime,
+  }), [commandUI, reloadRuntime])
 
   const commands = useMemo(() => getAllCommands(), [])
-  const isBusy = activeTurn !== null || taskLabel !== null || pendingInteraction !== null
+  const isBusy = activeTurn !== null || taskLabel !== null || pendingInteraction !== null || mcpPanelOpen
 
   // 全局视口滚动（PgUp/PgDn / Shift+↑↓）以及忙碌态下的 Ctrl+C 退出
   useInput((input, key) => {
@@ -298,7 +349,7 @@ export function App({
     if (key.shift && key.downArrow) {
       setScrollOffsetFromBottom((prev) => Math.max(0, Math.min(prev, maxScrollTop) - 3))
     }
-  }, { isActive: !pendingInteraction })
+  }, { isActive: !pendingInteraction && !mcpPanelOpen })
 
   const handleSubmit = useCallback(
     async (rawInput: string) => {
@@ -405,7 +456,7 @@ export function App({
     [appendHistory, appendNotice, commandCtx, exit, makeId],
   )
 
-  const busyLabel = pendingInteraction
+  const busyLabel = pendingInteraction || mcpPanelOpen
     ? null
     : activeTurn
       ? formatTurnBusyLabel(activeTurn)
@@ -438,7 +489,15 @@ export function App({
       </Box>
 
       <Box flexDirection="column" flexShrink={0}>
-        {pendingInteraction ? (
+        {mcpPanelOpen ? (
+          <Box paddingX={1}>
+            <McpPanel
+              mcpManager={mcpManager}
+              onRuntimeChanged={reloadRuntime}
+              onClose={closeMcpPanel}
+            />
+          </Box>
+        ) : pendingInteraction ? (
           <Box paddingX={1}>
             <PromptOverlay interaction={pendingInteraction} />
           </Box>
@@ -458,6 +517,7 @@ export function App({
           latestUsage={latestUsage}
           busyLabel={busyLabel}
           scrollOffsetFromBottom={clampedScrollOffset}
+          mcpSummary={mcpSummary}
         />
       </Box>
     </Box>

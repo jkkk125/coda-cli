@@ -80,6 +80,8 @@ export type CommandUI = {
   select: <T extends string = string>(options: SelectOptions<T>) => Promise<T | null>
   /** Y/n 确认；用户按 Esc 取消时返回 null */
   confirm: (options: ConfirmOptions) => Promise<boolean | null>
+  /** 打开交互式 MCP 管理面板，用户关闭面板后 resolve */
+  openMcpPanel?: () => Promise<void>
 }
 
 /**

@@ -9,7 +9,7 @@ import { loadSkillsFrontmatter } from './skills.ts'
 export async function buildInstructions(modelName: string) {
   const [skillsFrontmatter, memoryIndex] = await Promise.all([
     loadSkillsFrontmatter(),
-    formatMemoryIndexForPrompt(),
+    formatMemoryIndexForPrompt(), // L1 热层索引
   ])
 
   return [

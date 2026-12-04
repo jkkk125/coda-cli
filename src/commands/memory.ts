@@ -1,4 +1,11 @@
+import { maskApiKey } from '../config.ts'
 import { consolidateMemories, ScopeLockedError } from '../memory/consolidate.ts'
+import {
+  clearEmbeddingConfig,
+  embedTexts,
+  getEmbeddingConfig,
+  saveEmbeddingConfig,
+} from '../memory/embedding.ts'
 import { getConsolidationLogPath, readRecentConsolidationLogs } from '../memory/log.ts'
 import { maybeScheduleBackgroundConsolidation } from '../memory/scheduler.ts'
 import {
@@ -241,9 +248,118 @@ async function handleLog(args: string[], ui: CommandUI): Promise<void> {
   ui.plain(lines.join('\n'))
 }
 
+function validateHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return 'Base URL 必须以 http:// 或 https:// 开头'
+    }
+    return null
+  } catch {
+    return '请输入合法的 URL（如 https://api.siliconflow.cn/v1）'
+  }
+}
+
+async function promptEmbeddingConfig(ui: CommandUI): Promise<void> {
+  const existing = getEmbeddingConfig()
+
+  const baseUrl = await ui.prompt({
+    label: 'Embedding Base URL',
+    defaultValue: existing?.baseUrl,
+    placeholder: 'https://api.siliconflow.cn/v1',
+    required: true,
+    validate: validateHttpUrl,
+  })
+  if (baseUrl === null) {
+    ui.info('已取消配置。')
+    return
+  }
+
+  const modelId = await ui.prompt({
+    label: 'Embedding Model ID',
+    defaultValue: existing?.modelId,
+    placeholder: 'BAAI/bge-m3',
+    required: true,
+  })
+  if (modelId === null) {
+    ui.info('已取消配置。')
+    return
+  }
+
+  const apiKey = await ui.prompt({
+    label: 'API Key（本机 Ollama 等免 Key 接口可留空直接回车）',
+    defaultValue: existing?.apiKey,
+    placeholder: 'sk-...',
+    mask: true,
+  })
+  if (apiKey === null) {
+    ui.info('已取消配置。')
+    return
+  }
+
+  const draft = {
+    baseUrl: baseUrl.trim(),
+    modelId: modelId.trim(),
+    apiKey: apiKey.trim(),
+  }
+
+  ui.setStatus?.(`正在测试 Embedding 连通性 (${draft.modelId})...`)
+  try {
+    const res = await embedTexts(['测试长期记忆向量化连通性'], draft)
+    ui.setStatus?.(null)
+    saveEmbeddingConfig(draft)
+    ui.success(
+      `Embedding 配置已保存（模型：${res.model}，维度：${res.dimension}，耗时：${res.latencyMs} ms）`,
+    )
+  } catch (error) {
+    ui.setStatus?.(null)
+    ui.error(`Embedding 连通性测试失败，未保存：${(error as Error).message}`)
+  }
+}
+
+async function handleEmbedding(args: string[], ui: CommandUI): Promise<void> {
+  const action = args[0]
+
+  if (action === 'set') {
+    await promptEmbeddingConfig(ui)
+    return
+  }
+
+  if (action === 'clear') {
+    if (!clearEmbeddingConfig()) {
+      ui.info('当前未配置 Embedding 模型。')
+      return
+    }
+    ui.success('已清除 Embedding 配置，L3 将退回关键词检索。')
+    return
+  }
+
+  if (action) {
+    ui.warn('用法：/memory embedding [set | clear]')
+    return
+  }
+
+  const cfg = getEmbeddingConfig()
+  if (!cfg) {
+    ui.info('当前尚未配置 Embedding 模型，请填写以下 3 项完成配置：')
+    await promptEmbeddingConfig(ui)
+    return
+  }
+
+  ui.info([
+    '当前 Embedding 配置：',
+    `  Base URL：${cfg.baseUrl}`,
+    `  Model ID：${cfg.modelId}`,
+    `  API Key：${cfg.apiKey ? maskApiKey(cfg.apiKey) : '（空）'}`,
+    '提示：可用 /memory embedding set 修改，或 /memory embedding clear 清除。',
+  ].join('\n'))
+}
+
 export const memoryCommand: SlashCommand = {
   name: '/memory',
-  description: '查看、搜索、删除、整理长期记忆及后台日志（/memory [list|show|search|rm|consolidate|log]）',
+  description: '查看、搜索、删除、整理长期记忆及 Embedding 配置（/memory [list|show|search|rm|consolidate|embedding|log]）',
   execute: async ({ args }, ctx) => {
     const { ui } = ctx
     const sub = args[0] ?? 'list'
@@ -260,7 +376,7 @@ export const memoryCommand: SlashCommand = {
         ...formatBucketLines('正式记忆 entries', listing.project.entries),
         ...formatBucketLines('待整理收件箱 inbox', listing.project.inbox),
         ...(listing.project.archivedCount > 0 ? [`  已归档 archive：${listing.project.archivedCount} 条`] : []),
-        '提示：可用 /memory show|search|rm|consolidate [--dry-run|--bg]|log 管理长期记忆。',
+        '提示：可用 /memory show|search|rm|consolidate [--dry-run|--bg]|embedding|log 管理长期记忆。',
       ]
       ui.info(lines.join('\n'))
       return
@@ -312,13 +428,18 @@ export const memoryCommand: SlashCommand = {
       return
     }
 
+    if (sub === 'embedding') {
+      await handleEmbedding(args.slice(1), ui)
+      return
+    }
+
     if (sub === 'log') {
       await handleLog(args.slice(1), ui)
       return
     }
 
     ui.warn(
-      '用法：/memory [list | show <scope> <bucket> <file> | search <关键词> | rm <scope> <bucket> <file> | consolidate [global|project] [--dry-run|--bg] | log [条数]]',
+      '用法：/memory [list | show <scope> <bucket> <file> | search <关键词> | rm <scope> <bucket> <file> | consolidate [global|project] [--dry-run|--bg] | embedding [set|clear] | log [条数]]',
     )
   },
 }

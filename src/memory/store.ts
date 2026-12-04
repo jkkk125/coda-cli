@@ -548,7 +548,8 @@ export async function formatMemoryIndexForPrompt(
     entries: MemoryRecordSummary[],
     inbox: MemoryRecordSummary[],
   ): string[] => {
-    const rankedEntries = rankEntriesForPrompt(entries)
+    // entries B+C混合排序
+    const rankedEntries = rankEntriesForPrompt(entries) // 对 project或者global的entries进行排序
     const hotEntries = rankedEntries.slice(0, maxEntries)
     const coldEntriesCount = Math.max(0, rankedEntries.length - hotEntries.length)
 

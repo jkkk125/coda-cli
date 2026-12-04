@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { integer, sqliteTable, text, unique, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { blob, integer, sqliteTable, text, unique, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { OpenAI } from 'openai';
 
 const uuid = () => randomUUID();
@@ -63,4 +63,31 @@ export const models = sqliteTable('models', {
 }, (table) => [
   // 部分唯一索引：SQLite 引擎层保证全局最多只有一条 is_active = 1
   uniqueIndex('idx_models_single_active').on(table.is_active).where(sql`${table.is_active} = 1`),
+]);
+
+/** 长期记忆 L3 RAG 独立的 Embedding 配置（单行，固定 id='default'，与聊天模型解耦） */
+export const memory_embedding_config = sqliteTable('memory_embedding_config', {
+  id: text('id').primaryKey(),
+  provider_name: text('provider_name').notNull(),
+  base_url: text('base_url').notNull(),
+  api_key: text('api_key').notNull(),
+  model_id: text('model_id').notNull(),
+  updated_at: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(now).notNull(),
+});
+
+/** 长期记忆向量衍生缓存表（明文 Markdown 为唯一真相源，按 scope_key + bucket + file 隔离，靠 content_hash 增量同步） */
+export const memory_vectors = sqliteTable('memory_vectors', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  /** 'global' 或 'project:<projectRoot>'，防止不同仓库的同名记忆互相覆盖 */
+  scope_key: text('scope_key').notNull(),
+  bucket: text('bucket').notNull(),
+  file: text('file').notNull(),
+  model_id: text('model_id').notNull(),
+  content_hash: text('content_hash').notNull(),
+  dimension: integer('dimension').notNull(),
+  /** L2 归一化后的 Float32Array 原始字节（1024 维仅占 4 KB） */
+  embedding: blob('embedding', { mode: 'buffer' }).notNull(),
+  updated_at: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(now).notNull(),
+}, (table) => [
+  uniqueIndex('idx_memory_vectors_key').on(table.scope_key, table.bucket, table.file),
 ]);

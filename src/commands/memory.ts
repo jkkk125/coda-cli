@@ -215,7 +215,7 @@ async function handleSearch(args: string[], ui: CommandUI): Promise<void> {
       const heat = item.readCount ? `（读过 ${item.readCount} 次）` : ''
       const scoreParts: string[] = []
       if (item.vectorScore !== undefined) scoreParts.push(`vec=${item.vectorScore.toFixed(3)}`)
-      if (item.keywordScore !== undefined) scoreParts.push(`kw=${item.keywordScore}`)
+      if (item.keywordScore !== undefined) scoreParts.push(`bm25=${item.keywordScore.toFixed(2)}`)
       if (result.mode === 'hybrid') scoreParts.push(`rrf=${item.score.toFixed(4)}`)
       const scoreTag = scoreParts.length > 0 ? ` [${scoreParts.join(' ')}]` : ''
       const snippet = item.snippet ? `\n    片段：${item.snippet}` : ''

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import pfs from 'node:fs/promises'
 import path from 'node:path'
 import { getScopeMemoryDir, resolveProjectRoot } from '../paths.ts'
+import { scoreRecordsBM25, tokenizeText } from './bm25.ts'
 import { dotProduct, embedTexts, getEmbeddingConfig } from './embedding.ts'
 import { readScopeStats, removeEntryStat, type ScopeAccessStats } from './stats.ts'
 import {
@@ -613,74 +614,9 @@ const RRF_K = 60
 export const DEFAULT_MIN_VECTOR_SCORE = 0.4
 
 /**
- * 轻量中英文混合分词：
- * - 英文/数字/标识符（如 drizzle-kit、0o700、CODA_HOME）保持完整 token；
- * - 长度 >= 3 的连续中文串同时拆出 2 字 bigram（如 "数据库迁移" → 整词 + 数据/据库/库迁/迁移），
- *   解决无空格中文查询整句 includes 命不中的问题。
- */
-export function tokenizeQuery(query: string): string[] {
-  const lower = query.trim().toLowerCase()
-  if (!lower) return []
-
-  const tokens = new Set<string>()
-  const segments = lower.match(/[a-z0-9_./-]+|[\u4e00-\u9fff]+/g) ?? []
-
-  for (const seg of segments) {
-    if (/^[\u4e00-\u9fff]+$/.test(seg)) {
-      tokens.add(seg)
-      if (seg.length >= 3) {
-        for (let i = 0; i <= seg.length - 2; i += 1) {
-          tokens.add(seg.slice(i, i + 2))
-        }
-      }
-    } else {
-      tokens.add(seg)
-    }
-  }
-
-  return Array.from(tokens)
-}
-
-/** Sparse 词法路：按字段权重（title > description > file > content）与命中词数打分 */
-function scoreRecordKeyword(record: MemoryRecord, tokens: string[]): number {
-  if (tokens.length === 0) return 0
-
-  const titleLower = record.title.toLowerCase()
-  const descLower = (record.description ?? '').toLowerCase()
-  const fileLower = record.file.toLowerCase()
-  const contentLower = record.content.toLowerCase()
-
-  let score = 0
-  let matchedTokens = 0
-  for (const token of tokens) {
-    let tokenHit = false
-    if (titleLower.includes(token)) {
-      score += 5
-      tokenHit = true
-    }
-    if (descLower.includes(token)) {
-      score += 3
-      tokenHit = true
-    }
-    if (fileLower.includes(token)) {
-      score += 2
-      tokenHit = true
-    }
-    if (contentLower.includes(token)) {
-      score += 1
-      tokenHit = true
-    }
-    if (tokenHit) matchedTokens += 1
-  }
-
-  if (score === 0) return 0
-  return score + matchedTokens * 3 + (record.bucket === 'entries' ? 1 : 0)
-}
-
-/**
- * L3 冷层全量混合检索（Hybrid Search = Dense 向量语义 + Sparse 词法 + RRF 融合）：
+ * L3 冷层全量混合检索（Hybrid Search = Dense 向量语义 + Sparse BM25 词法 + RRF 融合）：
  * - 已配置 Embedding 时：先对全量磁盘记忆按 contentHash 懒同步 SQLite 向量，再做双路召回与 RRF 融合；
- * - 未配置 Embedding 或远程 API 异常时：自动优雅降级为纯 Sparse 词法检索，保证搜索始终可用。
+ * - 未配置 Embedding 或远程 API 异常时：自动优雅降级为纯 Sparse BM25 检索，保证搜索始终可用。
  */
 export async function searchMemories(params: {
   query: string
@@ -695,7 +631,7 @@ export async function searchMemories(params: {
     return { mode: 'keyword', matches: [] }
   }
 
-  const tokens = tokenizeQuery(query)
+  const snippetTokens = Array.from(new Set(tokenizeText(query)))
   const projectRoot = params.projectRoot ?? resolveProjectRoot()
   const scopes: MemoryScope[] = params.scope ? [params.scope] : [...MEMORY_SCOPES]
   const limit = Math.min(Math.max(Math.trunc(params.limit ?? 8), 1), 20)
@@ -707,7 +643,7 @@ export async function searchMemories(params: {
     records: MemoryRecord[]
   }
 
-  const loadedScopes: LoadedScope[] = await Promise.all(
+  const loadedScopes: LoadedScope[] = await Promise.all( // 加载所有scope的记录和统计信息
     scopes.map(async (scope) => {
       const [stats, ...bucketLists] = await Promise.all([
         readScopeStats(scope, projectRoot),
@@ -737,9 +673,15 @@ export async function searchMemories(params: {
         id: `${loaded.scope}/${getRecordVectorKey(record)}`,
         record,
         stats: loaded.stats,
-        keywordScore: scoreRecordKeyword(record, tokens),
+        keywordScore: 0,
       })
     }
+  }
+
+  // Sparse 路：对全体候选记忆一次性计算 Okapi BM25 词法分（含全库 IDF 与长度归一化）
+  const bm25Scores = scoreRecordsBM25(candidates, query)
+  for (const item of candidates) {
+    item.keywordScore = bm25Scores.get(item.id) ?? 0
   }
 
   if (candidates.length === 0) {
@@ -817,7 +759,7 @@ export async function searchMemories(params: {
         ...toSummary(item.record, item.stats),
         score: item.keywordScore,
         keywordScore: item.keywordScore,
-        snippet: extractMatchSnippet(item.record.content, tokens),
+        snippet: extractMatchSnippet(item.record.content, snippetTokens),
       }))
 
     return {
@@ -857,7 +799,7 @@ export async function searchMemories(params: {
       score: rrfScore,
       ...(item.vectorScore !== undefined ? { vectorScore: item.vectorScore } : {}),
       ...(item.keywordScore > 0 ? { keywordScore: item.keywordScore } : {}),
-      snippet: extractMatchSnippet(item.record.content, tokens),
+      snippet: extractMatchSnippet(item.record.content, snippetTokens),
     })
   }
 

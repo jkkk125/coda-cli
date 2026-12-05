@@ -172,23 +172,54 @@ async function handleConsolidate(args: string[], ctx: CommandContext): Promise<v
 async function handleSearch(args: string[], ui: CommandUI): Promise<void> {
   const query = args.join(' ').trim()
   if (!query) {
-    ui.warn('用法：/memory search <关键词>')
+    ui.warn('用法：/memory search <查询词或自然语言问题>')
     return
   }
 
-  const matches = await searchMemories({ query, limit: 10 })
-  if (matches.length === 0) {
-    ui.info(`未找到匹配 "${query}" 的长期记忆。`)
+  ui.setStatus?.(`正在检索长期记忆 "${query}"...`)
+  let result
+  try {
+    result = await searchMemories({ query, limit: 10 })
+  } finally {
+    ui.setStatus?.(null)
+  }
+
+  const metaParts: string[] = []
+  if (result.mode === 'hybrid') {
+    metaParts.push(`hybrid · ${result.model ?? 'embedding'}`)
+    if (result.sync) {
+      metaParts.push(
+        `缓存 ${result.sync.cached} / 新增 ${result.sync.embedded} / 清理 ${result.sync.deleted}`,
+      )
+    }
+    if (result.queryLatencyMs !== undefined) {
+      metaParts.push(`query ${result.queryLatencyMs} ms`)
+    }
+  } else {
+    metaParts.push(
+      result.fallbackReason
+        ? `keyword（向量降级：${result.fallbackReason}）`
+        : 'keyword',
+    )
+  }
+
+  if (result.matches.length === 0) {
+    ui.info(`未找到匹配 "${query}" 的长期记忆（${metaParts.join(' · ')}）。`)
     return
   }
 
   const lines = [
-    `搜索 "${query}" 命中 ${matches.length} 条：`,
-    ...matches.map((item, idx) => {
+    `搜索 "${query}" 命中 ${result.matches.length} 条（${metaParts.join(' · ')}）：`,
+    ...result.matches.map((item, idx) => {
       const desc = item.description ? ` — ${item.description}` : ''
       const heat = item.readCount ? `（读过 ${item.readCount} 次）` : ''
+      const scoreParts: string[] = []
+      if (item.vectorScore !== undefined) scoreParts.push(`vec=${item.vectorScore.toFixed(3)}`)
+      if (item.keywordScore !== undefined) scoreParts.push(`kw=${item.keywordScore}`)
+      if (result.mode === 'hybrid') scoreParts.push(`rrf=${item.score.toFixed(4)}`)
+      const scoreTag = scoreParts.length > 0 ? ` [${scoreParts.join(' ')}]` : ''
       const snippet = item.snippet ? `\n    片段：${item.snippet}` : ''
-      return `  ${idx + 1}. [${item.type}] ${item.title}${desc}${heat} → ${item.scope}/${item.bucket}/${item.file}${snippet}`
+      return `  ${idx + 1}. [${item.type}] ${item.title}${desc}${heat}${scoreTag} → ${item.scope}/${item.bucket}/${item.file}${snippet}`
     }),
   ]
   ui.info(lines.join('\n'))

@@ -43,8 +43,36 @@ export type MemoryRecordSummary = {
 
 /** memory_search 命中的单条结果（附带命中片段预览与匹配得分） */
 export type MemorySearchMatch = MemoryRecordSummary & {
+  /** 最终排序分（hybrid 模式下为 RRF 融合分，keyword 模式下为词法分） */
   score: number
+  /** Dense 向量余弦相似度（仅 hybrid 模式下有值） */
+  vectorScore?: number
+  /** Sparse 词法匹配分（命中词法时有值） */
+  keywordScore?: number
   snippet: string
+}
+
+/** 一次检索前执行 contentHash 增量同步的统计信息 */
+export type VectorSyncStats = {
+  /** 命中 SQLite 缓存、跳过 API 的条目数 */
+  cached: number
+  /** 新增或内容变更、本次调用 Embedding API 计算的条目数 */
+  embedded: number
+  /** 磁盘已删除/归档、从 SQLite 清理的过期向量数 */
+  deleted: number
+  /** 增量同步耗时（毫秒） */
+  syncLatencyMs: number
+}
+
+/** memory_search 的完整返回结果（含检索模式、同步统计与降级原因） */
+export type MemorySearchResult = {
+  mode: 'hybrid' | 'keyword'
+  model?: string
+  matches: MemorySearchMatch[]
+  sync?: VectorSyncStats
+  queryLatencyMs?: number
+  /** 已配置 Embedding 但调用失败时记录降级原因 */
+  fallbackReason?: string
 }
 
 /** 单条记忆的完整内容 */

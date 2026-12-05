@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import pfs from 'node:fs/promises'
 import path from 'node:path'
 import { getScopeMemoryDir, resolveProjectRoot } from '../paths.ts'
+import { dotProduct, embedTexts, getEmbeddingConfig } from './embedding.ts'
 import { readScopeStats, removeEntryStat, type ScopeAccessStats } from './stats.ts'
 import {
   MEMORY_BUCKETS,
@@ -14,9 +15,12 @@ import {
   type MemoryRecordSummary,
   type MemoryScope,
   type MemorySearchMatch,
+  type MemorySearchResult,
   type MemoryType,
+  type VectorSyncStats,
   type WriteMemoryEntryInput,
 } from './types.ts'
+import { getRecordVectorKey, syncScopeVectors } from './vectorIndex.ts'
 
 const MEMORY_DIR_MODE = 0o700
 const MEMORY_FILE_MODE = 0o600
@@ -603,89 +607,276 @@ function extractMatchSnippet(content: string, tokens: string[], maxChars = 120):
   return `${prefix}${singleLine.slice(start, end)}${suffix}`
 }
 
+/** RRF（倒数排名融合）平滑常数，论文经典默认值为 60 */
+const RRF_K = 60
+/** Dense 向量余弦相似度最低阈值，低于该值不计入向量召回（防止无关查询强行凑满 Top-K） */
+export const DEFAULT_MIN_VECTOR_SCORE = 0.4
+
 /**
- * L3 冷层全量关键词检索：
- * 扫描磁盘上全部 entries 与 inbox（包含被热层预算截断的冷记忆），按多词匹配加权打分，
- * 只返回轻量摘要与简短片段预览，由模型或用户挑选后再 memory_read 读全文。
+ * 轻量中英文混合分词：
+ * - 英文/数字/标识符（如 drizzle-kit、0o700、CODA_HOME）保持完整 token；
+ * - 长度 >= 3 的连续中文串同时拆出 2 字 bigram（如 "数据库迁移" → 整词 + 数据/据库/库迁/迁移），
+ *   解决无空格中文查询整句 includes 命不中的问题。
+ */
+export function tokenizeQuery(query: string): string[] {
+  const lower = query.trim().toLowerCase()
+  if (!lower) return []
+
+  const tokens = new Set<string>()
+  const segments = lower.match(/[a-z0-9_./-]+|[\u4e00-\u9fff]+/g) ?? []
+
+  for (const seg of segments) {
+    if (/^[\u4e00-\u9fff]+$/.test(seg)) {
+      tokens.add(seg)
+      if (seg.length >= 3) {
+        for (let i = 0; i <= seg.length - 2; i += 1) {
+          tokens.add(seg.slice(i, i + 2))
+        }
+      }
+    } else {
+      tokens.add(seg)
+    }
+  }
+
+  return Array.from(tokens)
+}
+
+/** Sparse 词法路：按字段权重（title > description > file > content）与命中词数打分 */
+function scoreRecordKeyword(record: MemoryRecord, tokens: string[]): number {
+  if (tokens.length === 0) return 0
+
+  const titleLower = record.title.toLowerCase()
+  const descLower = (record.description ?? '').toLowerCase()
+  const fileLower = record.file.toLowerCase()
+  const contentLower = record.content.toLowerCase()
+
+  let score = 0
+  let matchedTokens = 0
+  for (const token of tokens) {
+    let tokenHit = false
+    if (titleLower.includes(token)) {
+      score += 5
+      tokenHit = true
+    }
+    if (descLower.includes(token)) {
+      score += 3
+      tokenHit = true
+    }
+    if (fileLower.includes(token)) {
+      score += 2
+      tokenHit = true
+    }
+    if (contentLower.includes(token)) {
+      score += 1
+      tokenHit = true
+    }
+    if (tokenHit) matchedTokens += 1
+  }
+
+  if (score === 0) return 0
+  return score + matchedTokens * 3 + (record.bucket === 'entries' ? 1 : 0)
+}
+
+/**
+ * L3 冷层全量混合检索（Hybrid Search = Dense 向量语义 + Sparse 词法 + RRF 融合）：
+ * - 已配置 Embedding 时：先对全量磁盘记忆按 contentHash 懒同步 SQLite 向量，再做双路召回与 RRF 融合；
+ * - 未配置 Embedding 或远程 API 异常时：自动优雅降级为纯 Sparse 词法检索，保证搜索始终可用。
  */
 export async function searchMemories(params: {
   query: string
   scope?: MemoryScope
   type?: MemoryType
   limit?: number
+  minVectorScore?: number
   projectRoot?: string
-}): Promise<MemorySearchMatch[]> {
-  const tokens = params.query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean)
-  if (tokens.length === 0) return []
+}): Promise<MemorySearchResult> {
+  const query = params.query.trim()
+  if (!query) {
+    return { mode: 'keyword', matches: [] }
+  }
 
+  const tokens = tokenizeQuery(query)
   const projectRoot = params.projectRoot ?? resolveProjectRoot()
   const scopes: MemoryScope[] = params.scope ? [params.scope] : [...MEMORY_SCOPES]
   const limit = Math.min(Math.max(Math.trunc(params.limit ?? 8), 1), 20)
+  const minVectorScore = params.minVectorScore ?? DEFAULT_MIN_VECTOR_SCORE
 
-  const matches: MemorySearchMatch[] = []
+  type LoadedScope = {
+    scope: MemoryScope
+    stats: ScopeAccessStats
+    records: MemoryRecord[]
+  }
 
-  for (const scope of scopes) {
-    const [stats, ...bucketLists] = await Promise.all([
-      readScopeStats(scope, projectRoot),
-      ...MEMORY_BUCKETS.map((bucket) => listBucketRecords(scope, bucket, projectRoot)),
-    ])
-
-    for (const records of bucketLists) {
-      for (const record of records) {
-        if (params.type && record.type !== params.type) continue
-
-        const titleLower = record.title.toLowerCase()
-        const descLower = (record.description ?? '').toLowerCase()
-        const fileLower = record.file.toLowerCase()
-        const contentLower = record.content.toLowerCase()
-
-        let score = 0
-        let matchedTokens = 0
-        for (const token of tokens) {
-          let tokenHit = false
-          if (titleLower.includes(token)) {
-            score += 5
-            tokenHit = true
-          }
-          if (descLower.includes(token)) {
-            score += 3
-            tokenHit = true
-          }
-          if (fileLower.includes(token)) {
-            score += 2
-            tokenHit = true
-          }
-          if (contentLower.includes(token)) {
-            score += 1
-            tokenHit = true
-          }
-          if (tokenHit) matchedTokens += 1
-        }
-
-        if (score === 0) continue
-
-        // 多词查询中命中更多不同关键词的条目额外加权；正式 entries 比未整理 inbox 略微加分
-        score += matchedTokens * 3 + (record.bucket === 'entries' ? 1 : 0)
-
-        matches.push({
-          ...toSummary(record, stats),
-          score,
-          snippet: extractMatchSnippet(record.content, tokens),
-        })
+  const loadedScopes: LoadedScope[] = await Promise.all(
+    scopes.map(async (scope) => {
+      const [stats, ...bucketLists] = await Promise.all([
+        readScopeStats(scope, projectRoot),
+        ...MEMORY_BUCKETS.map((bucket) => listBucketRecords(scope, bucket, projectRoot)),
+      ])
+      return {
+        scope,
+        stats,
+        records: bucketLists.flat(),
       }
+    }),
+  )
+
+  type Candidate = {
+    id: string
+    record: MemoryRecord
+    stats: ScopeAccessStats
+    keywordScore: number
+    vectorScore?: number
+  }
+
+  const candidates: Candidate[] = []
+  for (const loaded of loadedScopes) {
+    for (const record of loaded.records) {
+      if (params.type && record.type !== params.type) continue
+      candidates.push({
+        id: `${loaded.scope}/${getRecordVectorKey(record)}`,
+        record,
+        stats: loaded.stats,
+        keywordScore: scoreRecordKeyword(record, tokens),
+      })
     }
   }
 
-  return matches
+  if (candidates.length === 0) {
+    const embeddingCfg = getEmbeddingConfig()
+    return {
+      mode: embeddingCfg ? 'hybrid' : 'keyword',
+      ...(embeddingCfg ? { model: embeddingCfg.modelId } : {}),
+      matches: [],
+    }
+  }
+
+  // 1. 尝试执行 Dense 向量路（若未配置或调用报错，优雅降级为纯 keyword 模式）
+  const embeddingCfg = getEmbeddingConfig()
+  let mode: 'hybrid' | 'keyword' = 'keyword'
+  let syncStats: VectorSyncStats | undefined
+  let queryLatencyMs: number | undefined
+  let fallbackReason: string | undefined
+
+  if (embeddingCfg) {
+    try {
+      const vectorMaps = new Map<MemoryScope, Map<string, Float32Array>>()
+      const totalSync: VectorSyncStats = {
+        cached: 0,
+        embedded: 0,
+        deleted: 0,
+        syncLatencyMs: 0,
+      }
+
+      // 注意：同步时传入该 scope 下全部磁盘记录（不按 params.type 过滤），避免误删其他分类的缓存向量
+      for (const loaded of loadedScopes) {
+        const synced = await syncScopeVectors({ // 把记录刷进sqlite，也负责返回所有的向量
+          scope: loaded.scope,
+          records: loaded.records,
+          config: embeddingCfg,
+          projectRoot,
+        })
+        vectorMaps.set(loaded.scope, synced.vectors)
+        totalSync.cached += synced.stats.cached
+        totalSync.embedded += synced.stats.embedded
+        totalSync.deleted += synced.stats.deleted
+        totalSync.syncLatencyMs += synced.stats.syncLatencyMs
+      }
+
+      const queryRes = await embedTexts([query], embeddingCfg)
+      const queryVector = queryRes.vectors[0]
+      queryLatencyMs = queryRes.latencyMs
+      syncStats = totalSync
+
+      for (const item of candidates) { // 给每个记录计算向量得分
+        const docVector = vectorMaps.get(item.record.scope)?.get(getRecordVectorKey(item.record))
+        if (docVector && docVector.length === queryVector.length) {
+          item.vectorScore = dotProduct(queryVector, docVector)
+        }
+      }
+
+      mode = 'hybrid'
+    } catch (error) {
+      fallbackReason = (error as Error).message
+      mode = 'keyword'
+    }
+  }
+
+  // 2. 纯词法模式（未配置 Embedding 或发生降级）
+  if (mode === 'keyword') {
+    const matches: MemorySearchMatch[] = candidates
+      .filter((item) => item.keywordScore > 0)
+      .sort((a, b) => {
+        if (b.keywordScore !== a.keywordScore) return b.keywordScore - a.keywordScore
+        const timeDiff = parseIsoMs(b.record.timestamp) - parseIsoMs(a.record.timestamp)
+        if (timeDiff !== 0) return timeDiff
+        return a.record.file.localeCompare(b.record.file)
+      })
+      .slice(0, limit)
+      .map((item) => ({
+        ...toSummary(item.record, item.stats),
+        score: item.keywordScore,
+        keywordScore: item.keywordScore,
+        snippet: extractMatchSnippet(item.record.content, tokens),
+      }))
+
+    return {
+      mode: 'keyword',
+      matches,
+      ...(fallbackReason ? { fallbackReason } : {}),
+    }
+  }
+
+  // 3. Hybrid 模式：分别计算 Dense 榜单名次（过阈值）与 Sparse 榜单名次，再做 RRF 融合
+  const vectorRanked = candidates
+    .filter((item) => item.vectorScore !== undefined && item.vectorScore >= minVectorScore)
+    .sort((a, b) => (b.vectorScore ?? 0) - (a.vectorScore ?? 0))
+
+  const keywordRanked = candidates
+    .filter((item) => item.keywordScore > 0)
+    .sort((a, b) => b.keywordScore - a.keywordScore)
+
+  const vectorRankMap = new Map<string, number>()
+  vectorRanked.forEach((item, idx) => vectorRankMap.set(item.id, idx + 1))
+
+  const keywordRankMap = new Map<string, number>()
+  keywordRanked.forEach((item, idx) => keywordRankMap.set(item.id, idx + 1))
+
+  const fused: MemorySearchMatch[] = []
+  for (const item of candidates) {
+    const vecRank = vectorRankMap.get(item.id)
+    const kwRank = keywordRankMap.get(item.id)
+    if (vecRank === undefined && kwRank === undefined) continue
+
+    const rrfScore =
+      (vecRank !== undefined ? 1 / (RRF_K + vecRank) : 0)
+      + (kwRank !== undefined ? 1 / (RRF_K + kwRank) : 0)
+
+    fused.push({
+      ...toSummary(item.record, item.stats),
+      score: rrfScore,
+      ...(item.vectorScore !== undefined ? { vectorScore: item.vectorScore } : {}),
+      ...(item.keywordScore > 0 ? { keywordScore: item.keywordScore } : {}),
+      snippet: extractMatchSnippet(item.record.content, tokens),
+    })
+  }
+
+  const matches = fused
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score
+      const vecDiff = (b.vectorScore ?? 0) - (a.vectorScore ?? 0)
+      if (vecDiff !== 0) return vecDiff
       const timeDiff = parseIsoMs(b.timestamp) - parseIsoMs(a.timestamp)
       if (timeDiff !== 0) return timeDiff
       return a.file.localeCompare(b.file)
     })
     .slice(0, limit)
+
+  return {
+    mode: 'hybrid',
+    model: embeddingCfg?.modelId,
+    matches,
+    sync: syncStats,
+    queryLatencyMs,
+  }
 }

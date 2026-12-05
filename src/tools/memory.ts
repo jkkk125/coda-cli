@@ -143,12 +143,12 @@ export const memoryReadTool = defineFunctionTool({
 export const memorySearchTool = defineFunctionTool({
   name: 'memory_search',
   description: [
-    '按关键词搜索全量长期记忆（包含未列在系统提示热层索引里的较冷记忆），返回匹配摘要与简短片段预览。',
+    '搜索全量长期记忆（包含未列在系统提示热层索引里的较冷记忆），已配置 Embedding 时走语义向量 + 关键词混合检索（RRF），否则走关键词检索。',
     '适用场景：系统提示末尾提示“另有较冷记忆未列出”，或你想确认之前是否记录过某个主题/决策/偏好。',
     '命中后再调用 memory_read 读取需要的完整正文。',
   ].join('\n'),
   parameters: z.object({
-    query: z.string().describe('搜索关键词，支持空格分隔多个词（忽略大小写），例如 "pnpm 迁移" 或 "prompt cache"'),
+    query: z.string().describe('搜索查询，支持自然语言语义描述或关键词，例如 "数据库表结构怎么升级" 或 "prompt cache"'),
     scope: z.enum(MEMORY_SCOPES).nullable().describe('可选作用域过滤：global、project，传 null 表示同时搜索两者'),
     type: z.enum(MEMORY_TYPES).nullable().describe('可选分类过滤：user / feedback / project / reference，传 null 表示不限'),
     limit: z.number().nullable().describe('最多返回条数，默认 8，最大 20；传 null 使用默认值'),
@@ -171,14 +171,17 @@ export const memorySearchTool = defineFunctionTool({
     }
 
     try {
-      const matches = await searchMemories({ query, scope, type, limit })
-      if (matches.length === 0) {
-        return `未找到匹配 "${query}" 的长期记忆。`
+      const result = await searchMemories({ query, scope, type, limit })
+      if (result.matches.length === 0) {
+        return `未找到匹配 "${query}" 的长期记忆（模式：${result.mode}）。`
       }
 
+      const modeHint = result.mode === 'hybrid'
+        ? `hybrid: ${result.model ?? 'embedding'}`
+        : 'keyword'
       const lines = [
-        `找到 ${matches.length} 条匹配 "${query}" 的长期记忆（按需调用 memory_read 读取正文）：`,
-        ...matches.map((item, idx) => {
+        `找到 ${result.matches.length} 条匹配 "${query}" 的长期记忆（${modeHint}，按需调用 memory_read 读取正文）：`,
+        ...result.matches.map((item, idx) => {
           const desc = item.description ? ` — ${item.description}` : ''
           const snippet = item.snippet ? `\n   片段：${item.snippet}` : ''
           return `${idx + 1}. [${item.type}] ${item.title}${desc} → ${item.scope}/${item.bucket}/${item.file}${snippet}`

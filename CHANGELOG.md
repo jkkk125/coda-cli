@@ -2,6 +2,43 @@
 
 按日期倒序，新记录写在最前面。每条记：改了什么、为什么、怎么验证、哪些还没验证。
 
+## 2026-12-05
+
+### Added
+
+- 长期记忆 L3 冷层检索升级为 **Hybrid RAG（向量语义 + Okapi BM25 + RRF 融合）**：
+  - `src/drizzle/schema.ts` 与迁移 `src/drizzle/migrations/20261204093712_add_memory_rag_tables/migration.sql` 新增两张 SQLite 表：
+    - `memory_embedding_config`：单行独立 Embedding 配置表（固定 `id = 'default'`，与现有聊天 `models` 表解耦，支持聊天用 DeepSeek、向量用硅基流动 `BAAI/bge-m3` 等任意 OpenAI 兼容 `/v1/embeddings` 供应商）。
+    - `memory_vectors`：向量衍生缓存表，按 `(scope_key, bucket, file)` 复合唯一索引隔离不同仓库，存 `model_id`、`content_hash`（sha256）、`dimension` 与 `blob` 格式的归一化 `Float32Array`（1024 维仅 4 KB）。
+  - 新增 `src/memory/embedding.ts`：封装 Embedding 配置 CRUD、L2 归一化（`normalizeVector()`）、点积相似度（`dotProduct()`）、对齐安全的 `Float32Array` BLOB 序列化/反序列化，以及按 `item.index` 排序的批量向量化 `embedTexts()`。
+  - 新增 `src/memory/vectorIndex.ts`：实现查询前懒同步 `syncScopeVectors()`，构造 `[type] title + 摘要 + 正文` 的结构化纯文本（6000 字符上限）并按 `(model_id, content_hash)` 增量 diff——未变复用 SQLite 缓存、新增/修改/换模型按 32 条分批重算并事务 UPSERT、磁盘已删除或已归档的旧记录自动清理。
+  - 新增 `src/memory/bm25.ts`：零依赖纯 TypeScript 实现中英文混合分词（英文/数字按连续字母数字切分、中文按 2 字滑动窗口 bigram）与 Okapi BM25（Lucene 非负 IDF 变体、`k1 = 1.5`、`b = 0.75`，并对 `title ×3`、`description ×2` 做轻量字段加权）。
+  - `src/commands/memory.ts` 新增 `/memory embedding [set|clear]` 命令：极简 3 步输入（Base URL → Model ID → API Key），保存前实发一次连通性测试并展示模型、维度与耗时。
+
+### Changed
+
+- `src/memory/store.ts` 将 L3 `searchMemories()` 由简单空格拆词关键字匹配改造为双路混合检索：
+  - Dense 路用归一化点积算余弦相似度，过阈值 `DEFAULT_MIN_VECTOR_SCORE = 0.4` 才进入向量榜，防止无关查询硬凑 Top-K；
+  - Sparse 路改由 `scoreRecordsBM25()` 对全量候选一次性算分（含全库 IDF 与文档长度归一化）；
+  - 双路按各自 1-based 名次用 RRF（`k = 60`）融合排序；未配置 Embedding 或网络异常时自动优雅降级为纯 BM25，并透出 `fallbackReason`；
+  - 返回结构扩展为 `MemorySearchResult`（`src/memory/types.ts`），附带 `mode`、`sync`（`cached / embedded / deleted`）、`queryLatencyMs` 与每条结果的 `vectorScore` / `keywordScore`。
+- `src/commands/memory.ts` 的 `/memory search` 透明展示检索模式、增量缓存命中计数、query 耗时及每条拆解分（`[vec=0.xxx bm25=x.xx rrf=0.xxxx]`）；`src/tools/memory.ts` 的 `memory_search` 工具同步适配返回结构与语义搜索描述。
+
+### 学到的 / 设计取舍
+
+- **为什么只改造 L3，不动 L1 / L2，且 1 个 `.md` 文件 = 1 条向量**：L1 热层索引常驻系统提示需要冻结以保护 Prompt Cache，L2 `memory_read` 按路径精准读全文；本仓库是工具驱动的 **Agentic RAG**（模型自主改写 query 调 L3 查目录，再调 L2 读正文）。`entries/` 经整理器提炼后每篇均为单主题短文，配合 `BAAI/bge-m3` 的 8192 上下文无需复杂切块即可避免语义截断；`inbox/` 虽短命但通常只有 0~3 条，顺手纳入同步可让刚记完的笔记立刻具备语义可搜性。
+- **为什么选择远程 OpenAI 兼容 API（如硅基流动免费 `BAAI/bge-m3`）而非内置本地 ONNX**：保持 `@coda-ai/cli` 零原生二进制依赖与轻量发包体积（与内置 `node:sqlite` 同理念），且复用现有 `openai` SDK；想离线本地跑时也可直接填本机 Ollama（`http://localhost:11434/v1`）零改动复用。
+- **为什么用「Dense 向量 + Sparse BM25 + RRF」而不是纯向量或直接分数相加**：向量擅长同义语义与跨语言，但对 `0o700`、`CODA_HOME` 等精确标识符容易发糊；BM25 的 IDF 能自动压制“怎么/项目”等高频虚词（中文 bigram 副作用）并惩罚水文长文档，且在个人小语料下需采用 Lucene 的 `ln(1 + ...)` 非负 IDF 变体避免出现负分；RRF 只融合排名而非原始分数，规避了余弦相似度 `[0, 1]` 与 BM25 无界浮点数的量纲不一致问题。
+- **几个容易踩的工程细节**：① `Buffer` 反序列化为 `Float32Array` 需先拷贝到新 `Uint8Array` 以防共享内存池 `byteOffset` 非 4 字节对齐抛 `RangeError`；② OpenAI Embeddings 响应不保证顺序，需按 `item.index` 排序；③ 懒同步必须传入该 `scope` 的**全量**磁盘记录（不能按 `params.type` 过滤后再 diff），否则按分类搜索时会误删其他分类的向量缓存；④ `memory_vectors` 必须带 `scope_key` 区分不同仓库，防止同名 `.md` 互相覆盖。
+
+### 验证
+
+- `pnpm run typecheck` 与 `pnpm run build` 通过，确认新迁移已复制至 `dist/drizzle/migrations/20261204093712_add_memory_rag_tables/`。
+- 隔离环境（临时 `CODA_HOME`）脚本验证通过：自动迁移建表、配置 CRUD、`Float32Array` BLOB 存取与 L2 模长 `1.0000`；mock `/v1/embeddings` 验证首次全量建索引（`embedded=3, cached=0`）、二次全命中缓存（`cached=3, embedded=0`）、修改 1 条 + 删除 1 条增量更新（`cached=1, embedded=1, deleted=1`）、无关负样本被 `0.4` 阈值拦截、以及 API 故障时优雅降级为 `keyword` 模式。
+- BM25 单元测试脚本验证通过：6 篇测试记忆中稀有词 `drizzle` 得分 `3.751` vs 仅命中高频词 `项目` 得分 `0.528`（约 7 倍区分度）；同样正文提及一次 `pnpm`，短文档得分 `0.937` > 超长杂记得分 `0.297`。
+- 真实环境已使用硅基流动 `BAAI/bge-m3` 完成 `/memory embedding` 配置与连通性验证，并通过 Agent 调用 `memory_search` 实测返回 `hybrid: BAAI/bge-m3` 命中结果。
+- 尚未基于大批量真实冷层记忆（> 20 条）系统评估召回率并校准 `DEFAULT_MIN_VECTOR_SCORE = 0.4` 阈值。
+
 ## 2026-12-03
 
 ### Changed

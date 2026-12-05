@@ -61,10 +61,13 @@ function ToolCallCard({ block, isLive }: { block: ToolCallBlock; isLive: boolean
         {argsSummary ? <Text dimColor> {argsSummary}</Text> : null}
       </Box>
       {(block.status === 'done' || block.status === 'error') && block.outputPreview ? (
-        <Box marginLeft={2}>
+        <Box marginLeft={2} flexDirection="column">
           <Text color={block.status === 'error' ? 'red' : undefined} dimColor={block.status !== 'error'}>
             {block.outputPreview}
           </Text>
+          {!isLive && block.outputTruncated ? (
+            <Text dimColor>  (已截断 · 按 Ctrl+O 查看完整输出)</Text>
+          ) : null}
         </Box>
       ) : null}
     </Box>
@@ -100,7 +103,10 @@ export function TurnView({ blocks, isLive, usage }: TurnViewProps) {
               return (
                 <Box key={block.id} marginLeft={2}>
                   <Text color="cyan" dimColor>
-                    💭 已思考{charCount > 0 ? `（${charCount} 字）` : ''}
+                    💭 已思考
+                    {charCount > 0
+                      ? `（${charCount} 字${!isLive ? ' · Ctrl+O 查看全文' : ''}）`
+                      : ''}
                   </Text>
                 </Box>
               )

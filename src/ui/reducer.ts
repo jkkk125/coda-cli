@@ -23,21 +23,27 @@ export function createActiveTurn(id: string): ActiveTurn {
   }
 }
 
-export function formatToolOutputPreview(output: string): string {
+export function buildToolOutputPreview(output: string): { preview: string; truncated: boolean } {
   const normalized = output.replace(/\r\n/g, '\n').trim()
-  if (!normalized) return '（空输出）'
+  if (!normalized) return { preview: '（空输出）', truncated: false }
 
   const lines = normalized.split('\n')
   const clippedLines = lines.slice(0, TOOL_OUTPUT_PREVIEW_LINES)
   let preview = clippedLines.join('\n')
   const cutByLines = lines.length > TOOL_OUTPUT_PREVIEW_LINES
+  let truncated = cutByLines
 
   if (preview.length > TOOL_OUTPUT_PREVIEW_CHARS) {
     preview = `${preview.slice(0, TOOL_OUTPUT_PREVIEW_CHARS)}…`
+    truncated = true
   } else if (cutByLines) {
     preview = `${preview}\n…`
   }
-  return preview
+  return { preview, truncated }
+}
+
+export function formatToolOutputPreview(output: string): string {
+  return buildToolOutputPreview(output).preview
 }
 
 export function toUsageSnapshot(
@@ -447,6 +453,7 @@ export function reduceAgentEvent(turn: ActiveTurn, event: AgentEvent): ActiveTur
     case 'tool_end': {
       const { call, output } = event
       const isError = output.startsWith(`${call.name} 调用失败:`)
+      const { preview, truncated } = buildToolOutputPreview(output)
       const blocks = updateToolBlockByCallId(
         turn.blocks,
         call.call_id,
@@ -458,14 +465,18 @@ export function reduceAgentEvent(turn: ActiveTurn, event: AgentEvent): ActiveTur
           toolKind: call.type === 'function_call' ? 'function' : 'custom',
           args: call.type === 'function_call' ? call.arguments : call.input,
           status: isError ? 'error' : 'done',
-          outputPreview: formatToolOutputPreview(output),
+          outputPreview: preview,
           outputChars: output.length,
+          fullOutput: output,
+          outputTruncated: truncated,
         }),
         (prev) => ({
           ...prev,
           status: isError ? 'error' : 'done',
-          outputPreview: formatToolOutputPreview(output),
+          outputPreview: preview,
           outputChars: output.length,
+          fullOutput: output,
+          outputTruncated: truncated,
         }),
       )
       return { ...turn, blocks }

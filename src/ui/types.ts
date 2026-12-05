@@ -1,4 +1,4 @@
-import type { ConfirmOptions, PromptOptions, SelectOptions } from '../commands/types.ts'
+import type { ConfirmOptions, DetailItemInput, PromptOptions, SelectOptions } from '../commands/types.ts'
 
 export type NoticeLevel = 'info' | 'success' | 'warn' | 'error' | 'plain'
 
@@ -28,6 +28,16 @@ export type ToolCallBlock = {
   status: ToolCallStatus
   outputPreview?: string
   outputChars?: number
+  /** 未截断的工具完整输出，供全局 Ctrl+O 详情覆层展开查看 */
+  fullOutput?: string
+  /** 预览是否被截断（用于在已定稿历史卡片上给出 Ctrl+O 展开提示） */
+  outputTruncated?: boolean
+}
+
+/** 全局详情覆层（Ctrl+O）中持有的单条可展开记录 */
+export type DetailItem = DetailItemInput & {
+  id: string
+  createdAt: number
 }
 
 export type TurnNoticeBlock = {

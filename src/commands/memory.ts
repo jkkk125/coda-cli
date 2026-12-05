@@ -22,7 +22,31 @@ import {
   type MemoryRecordSummary,
   type MemoryScope,
 } from '../memory/types.ts'
-import type { CommandContext, CommandUI, SlashCommand } from './types.ts'
+import type { CommandContext, CommandUI, DetailItemInput, SlashCommand } from './types.ts'
+
+function createMemoryDetailItem(
+  item: MemoryRecordSummary,
+  meta?: string,
+): DetailItemInput {
+  const refPath = `${item.scope}/${item.bucket}/${item.file}`
+  return {
+    kind: 'memory',
+    title: `[${item.type}] ${item.title}`,
+    subtitle: refPath,
+    meta: [item.description, meta].filter(Boolean).join(' · ') || undefined,
+    loadContent: async () => {
+      const record = await readMemory({
+        scope: item.scope,
+        bucket: item.bucket,
+        file: item.file,
+      })
+      if (!record) {
+        return `未找到记忆文件：${refPath}`
+      }
+      return record.raw
+    },
+  }
+}
 
 function formatBucketLines(label: string, items: MemoryRecordSummary[]): string[] {
   if (items.length === 0) {
@@ -208,6 +232,7 @@ async function handleSearch(args: string[], ui: CommandUI): Promise<void> {
     return
   }
 
+  const detailItems: DetailItemInput[] = []
   const lines = [
     `搜索 "${query}" 命中 ${result.matches.length} 条（${metaParts.join(' · ')}）：`,
     ...result.matches.map((item, idx) => {
@@ -219,9 +244,19 @@ async function handleSearch(args: string[], ui: CommandUI): Promise<void> {
       if (result.mode === 'hybrid') scoreParts.push(`rrf=${item.score.toFixed(4)}`)
       const scoreTag = scoreParts.length > 0 ? ` [${scoreParts.join(' ')}]` : ''
       const snippet = item.snippet ? `\n    片段：${item.snippet}` : ''
+
+      detailItems.push(
+        createMemoryDetailItem(
+          item,
+          [`search "${query}"`, ...scoreParts].join(' · '),
+        ),
+      )
+
       return `  ${idx + 1}. [${item.type}] ${item.title}${desc}${heat}${scoreTag} → ${item.scope}/${item.bucket}/${item.file}${snippet}`
     }),
+    '提示：按 Ctrl+O 打开详情视图展开全文（或用 /memory show <scope> <bucket> <file>）。',
   ]
+  ui.registerDetails?.(detailItems)
   ui.info(lines.join('\n'))
 }
 
@@ -397,6 +432,14 @@ export const memoryCommand: SlashCommand = {
 
     if (sub === 'list') {
       const listing = await listMemories()
+      const listedDetails = [
+        ...listing.project.entries,
+        ...listing.project.inbox,
+        ...listing.global.entries,
+        ...listing.global.inbox,
+      ].map((item) => createMemoryDetailItem(item, item.readCount ? `读过 ${item.readCount} 次` : undefined))
+      ui.registerDetails?.(listedDetails)
+
       const lines = [
         `当前项目边界（projectRoot）：${listing.projectRoot}`,
         `全局记忆目录：${listing.globalDir}`,
@@ -407,7 +450,7 @@ export const memoryCommand: SlashCommand = {
         ...formatBucketLines('正式记忆 entries', listing.project.entries),
         ...formatBucketLines('待整理收件箱 inbox', listing.project.inbox),
         ...(listing.project.archivedCount > 0 ? [`  已归档 archive：${listing.project.archivedCount} 条`] : []),
-        '提示：可用 /memory show|search|rm|consolidate [--dry-run|--bg]|embedding|log 管理长期记忆。',
+        '提示：按 Ctrl+O 打开详情视图展开全文，或用 /memory show|search|rm|consolidate [--dry-run|--bg]|embedding|log 管理长期记忆。',
       ]
       ui.info(lines.join('\n'))
       return

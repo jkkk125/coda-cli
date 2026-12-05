@@ -16,6 +16,7 @@ import type {
   CommandContext,
   CommandUI,
   ConfirmOptions,
+  DetailItemInput,
   PromptOptions,
   SelectOptions,
 } from '../commands/types.ts'
@@ -32,12 +33,14 @@ import { createActiveTurn, reduceAgentEvent } from './reducer.ts'
 import { appendInputHistory, loadInputHistory } from './inputHistory.ts'
 import type {
   ActiveTurn,
+  DetailItem,
   HistoryEntry,
   NoticeLevel,
   PendingInteraction,
   TurnBlock,
   UsageSnapshot,
 } from './types.ts'
+import { DetailOverlay } from './components/DetailOverlay.tsx'
 import { McpPanel } from './components/McpPanel.tsx'
 import { MultilineInput } from './components/MultilineInput.tsx'
 import { PromptOverlay } from './components/PromptOverlay.tsx'
@@ -68,6 +71,55 @@ type StaticEntry =
       cwd: string
     }
   | HistoryEntry
+
+/** 全局 Ctrl+O 详情覆层最多保留的条目数，防止长会话内存无限增长 */
+const MAX_DETAIL_ITEMS = 100
+
+function summarizeInline(raw: string, maxChars = 64): string {
+  const compact = raw.replace(/\s+/g, ' ').trim()
+  if (!compact) return ''
+  return compact.length > maxChars ? `${compact.slice(0, maxChars)}…` : compact
+}
+
+/** 从已定稿的助手回合里抽取可展开查看的工具完整输出与思考过程 */
+function extractTurnDetails(blocks: TurnBlock[], questionPreview: string): DetailItemInput[] {
+  const items: DetailItemInput[] = []
+  let reasoningIdx = 0
+
+  for (const block of blocks) {
+    if (block.kind === 'tool_call' && block.fullOutput !== undefined) {
+      const argsSummary = summarizeInline(block.args, 60)
+      const chars = block.outputChars ?? block.fullOutput.length
+      const statusLabel = block.status === 'error' ? '失败' : '完成'
+      const bodyParts: string[] = []
+      if (block.args.trim()) {
+        bodyParts.push(`参数：\n${block.args.trim()}`, '')
+      }
+      bodyParts.push(`输出（${chars.toLocaleString()} 字符）：\n${block.fullOutput}`)
+
+      items.push({
+        kind: 'tool',
+        title: `${block.name} (${statusLabel} · ${chars.toLocaleString()} 字符)`,
+        subtitle: argsSummary || undefined,
+        meta: questionPreview ? `来自提问：${questionPreview}` : undefined,
+        content: bodyParts.join('\n'),
+      })
+    } else if (block.kind === 'reasoning') {
+      const trimmed = block.text.trim()
+      if (!trimmed) continue
+      reasoningIdx += 1
+      items.push({
+        kind: 'reasoning',
+        title: `思考过程${reasoningIdx > 1 ? ` #${reasoningIdx}` : ''} (${trimmed.length.toLocaleString()} 字)`,
+        subtitle: questionPreview || undefined,
+        meta: `${trimmed.split('\n').length} 行 · ${trimmed.length.toLocaleString()} 字符`,
+        content: trimmed,
+      })
+    }
+  }
+
+  return items
+}
 
 function formatModelLabel(runtime: AgentRuntime | null): string | null {
   if (!runtime) return null
@@ -213,6 +265,10 @@ export function App({
   const [taskLabel, setTaskLabel] = useState<string | null>(null)
   const [pendingInteraction, setPendingInteraction] = useState<PendingInteraction | null>(null)
   const [mcpPanelOpen, setMcpPanelOpen] = useState(false)
+  const [detailOverlayOpen, setDetailOverlayOpen] = useState(false)
+  const [detailItems, setDetailItems] = useState<DetailItem[]>([])
+  const detailItemsRef = useRef<DetailItem[]>([])
+  detailItemsRef.current = detailItems
   const [mcpSummary, setMcpSummary] = useState<McpManagerSummary>(() => mcpManager.getSummary())
   // 输入历史由 App 持有（而非 MultilineInput 内部），避免弹窗切出卸载输入框时丢失
   const [inputHistory, setInputHistory] = useState<string[]>(() => loadInputHistory())
@@ -247,6 +303,30 @@ export function App({
       })
     },
     [appendHistory, makeId],
+  )
+
+  const registerDetails = useCallback(
+    (inputs: DetailItemInput[]) => {
+      if (inputs.length === 0) return
+      const now = Date.now()
+      const created: DetailItem[] = inputs.map((item) => ({
+        ...item,
+        id: makeId('detail'),
+        createdAt: now,
+      }))
+      // 新批次置顶，同时保留同批次内的自然排序（如搜索结果 1、2、3）
+      setDetailItems((prev) => [...created, ...prev].slice(0, MAX_DETAIL_ITEMS))
+    },
+    [makeId],
+  )
+
+  const handlePrintDetailToHistory = useCallback(
+    (item: DetailItem, resolvedContent: string) => {
+      const header = item.subtitle ? `${item.title} (${item.subtitle})` : item.title
+      appendNotice('info', `── 展开详情：${header} ──`)
+      appendNotice('plain', resolvedContent || '（空内容）')
+    },
+    [appendNotice],
   )
 
   const reloadRuntime = useCallback(async () => {
@@ -299,6 +379,7 @@ export function App({
     error: (text) => appendNotice('error', text),
     plain: (text) => appendNotice('plain', text),
     setStatus: (label) => setTaskLabel(label),
+    registerDetails,
     prompt: (options: PromptOptions) =>
       new Promise<string | null>((resolve) => {
         const id = nextIdRef.current++
@@ -343,7 +424,7 @@ export function App({
         mcpPanelResolverRef.current = resolve
         setMcpPanelOpen(true)
       }),
-  }), [appendNotice])
+  }), [appendNotice, registerDetails])
 
   const commandCtx = useMemo<CommandContext>(() => ({
     ui: commandUI,
@@ -379,15 +460,23 @@ export function App({
   }), [commandUI, reloadRuntime])
 
   const commands = useMemo(() => getAllCommands(), [])
-  const isBusy = activeTurn !== null || taskLabel !== null || pendingInteraction !== null || mcpPanelOpen
+  const isBusy = activeTurn !== null || taskLabel !== null || pendingInteraction !== null || mcpPanelOpen || detailOverlayOpen
 
-  // 忙碌态下（输入框禁用时）接管 Ctrl+C，确保随时可以优雅退出
+  // 全局快捷键：Ctrl+O 打开详情覆层；忙碌态（输入框禁用时）接管 Ctrl+C 确保随时优雅退出
   useInput((input, key) => {
     if (key.eventType === 'release') return
-    if (key.ctrl && input === 'c') {
+    if (key.ctrl && input.toLowerCase() === 'o') {
+      if (detailItemsRef.current.length === 0) {
+        appendNotice('info', '当前暂无可展开的详情记录（执行 /memory search、/memory list 或带工具/思考的对话后按 Ctrl+O 查看）')
+      } else {
+        setDetailOverlayOpen(true)
+      }
+      return
+    }
+    if (isBusy && key.ctrl && input === 'c') {
       exit()
     }
-  }, { isActive: isBusy && !pendingInteraction && !mcpPanelOpen })
+  }, { isActive: !pendingInteraction && !mcpPanelOpen && !detailOverlayOpen })
 
   const handleSubmit = useCallback(
     async (rawInput: string) => {
@@ -466,7 +555,9 @@ export function App({
           },
         })
 
-        // 回合定稿：写入 <Static> 历史流（思考过程自动折叠），清空动态流式区
+        // 回合定稿：写入 <Static> 历史流（思考过程自动折叠），并将完整工具输出与思考块注册进 Ctrl+O 详情覆层
+        const questionPreview = summarizeInline(question, 48)
+        registerDetails(extractTurnDetails(currentTurn.blocks, questionPreview))
         appendHistory({
           kind: 'assistant_turn',
           id: currentTurn.id,
@@ -476,6 +567,8 @@ export function App({
         setActiveTurn(null)
       } catch (err) {
         if (currentTurn && currentTurn.blocks.length > 0) {
+          const questionPreview = summarizeInline(question, 48)
+          registerDetails(extractTurnDetails(currentTurn.blocks, questionPreview))
           appendHistory({
             kind: 'assistant_turn',
             id: currentTurn.id,
@@ -489,10 +582,10 @@ export function App({
         setTaskLabel(null)
       }
     },
-    [appendHistory, appendNotice, commandCtx, exit, makeId],
+    [appendHistory, appendNotice, commandCtx, exit, makeId, registerDetails],
   )
 
-  const busyLabel = pendingInteraction || mcpPanelOpen
+  const busyLabel = pendingInteraction || mcpPanelOpen || detailOverlayOpen
     ? null
     : activeTurn
       ? formatTurnBusyLabel(activeTurn)
@@ -507,7 +600,7 @@ export function App({
         {(item) => <StaticItemView key={item.id} item={item} columns={columns} />}
       </Static>
 
-      {activeTurn ? (
+      {activeTurn && !mcpPanelOpen && !detailOverlayOpen ? (
         <LiveTurnViewport blocks={activeTurn.blocks} maxHeight={maxLiveTurnHeight} />
       ) : null}
 
@@ -518,6 +611,14 @@ export function App({
               mcpManager={mcpManager}
               onRuntimeChanged={reloadRuntime}
               onClose={closeMcpPanel}
+            />
+          </Box>
+        ) : detailOverlayOpen ? (
+          <Box paddingX={1}>
+            <DetailOverlay
+              items={detailItems}
+              onClose={() => setDetailOverlayOpen(false)}
+              onPrintToHistory={handlePrintDetailToHistory}
             />
           </Box>
         ) : pendingInteraction ? (
@@ -540,6 +641,7 @@ export function App({
           latestUsage={latestUsage}
           busyLabel={busyLabel}
           mcpSummary={mcpSummary}
+          detailCount={detailItems.length}
         />
       </Box>
     </Box>

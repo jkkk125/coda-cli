@@ -61,6 +61,23 @@ export type ConfirmOptions = {
   defaultValue?: boolean
 }
 
+/** 全局详情覆层（Ctrl+O）中可展开查看的条目分类 */
+export type DetailItemKind = 'memory' | 'tool' | 'reasoning'
+
+/** 命令层或运行时注册进全局详情视图（Ctrl+O）的原始条目 */
+export type DetailItemInput = {
+  kind: DetailItemKind
+  title: string
+  /** 列表行右侧展示的简短定位信息（如文件路径、工具参数摘要） */
+  subtitle?: string
+  /** 详情顶部或列表底栏展示的补充元信息（如检索得分、字符数） */
+  meta?: string
+  /** 已在内存中的完整正文（如工具完整输出、思考过程） */
+  content?: string
+  /** 惰性加载完整正文（如磁盘上的长期记忆 Markdown 文件） */
+  loadContent?: () => Promise<string>
+}
+
 /**
  * 命令层与终端 UI 之间的抽象端口。
  * 在 TUI 模式下，所有输出和交互都必须经由该端口路由，禁止命令直接写 process.stdout 或读取 readline。
@@ -74,6 +91,8 @@ export type CommandUI = {
   plain: (text: string) => void
   /** 动态更新底部状态栏的加载文案（用于拉取远端模型等异步耗时步骤） */
   setStatus?: (label: string | null) => void
+  /** 注册可按 Ctrl+O 展开查看全文的详情条目（新批次置顶，批内保持原有顺序） */
+  registerDetails?: (items: DetailItemInput[]) => void
   /** 文本输入；用户按 Esc / Ctrl+C 取消时返回 null */
   prompt: (options: PromptOptions) => Promise<string | null>
   /** 上下键列表选择（支持分组、滚动与关键字搜索）；用户按 Esc 取消时返回 null */

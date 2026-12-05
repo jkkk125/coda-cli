@@ -10,6 +10,7 @@ type StatusBarProps = {
   latestUsage: UsageSnapshot | null
   busyLabel: string | null
   mcpSummary?: McpManagerSummary
+  detailCount?: number
 }
 
 function renderMcpBadge(summary: McpManagerSummary) {
@@ -45,6 +46,7 @@ export function StatusBar({
   latestUsage,
   busyLabel,
   mcpSummary,
+  detailCount = 0,
 }: StatusBarProps) {
   return (
     <Box
@@ -69,6 +71,9 @@ export function StatusBar({
       </Box>
 
       <Box gap={2} flexShrink={0}>
+        {detailCount > 0 ? (
+          <Text dimColor>Ctrl+O 详情({detailCount})</Text>
+        ) : null}
         {latestUsage ? (
           <Text dimColor>{formatUsageInline(latestUsage)}</Text>
         ) : (

@@ -2,6 +2,33 @@
 
 按日期倒序，新记录写在最前面。每条记：改了什么、为什么、怎么验证、哪些还没验证。
 
+## 2026-12-06
+
+### Added
+
+- 工具调用并发安全调度与只读代码探索工具：
+  - `src/tools/types.ts` 为 `AgentTool` 与 `defineFunctionTool` 新增可选标记 `concurrencySafe?: boolean`（默认 `false` 保守串行），已为全部纯只读工具（`read_file`、`list_files`、`grep_files`、`get_current_time`、`memory_read`、`memory_search`、`subagent`）标注 `concurrencySafe: true`。
+  - `src/loop.ts` 的 `runToolCalls()` 改为按顺序分批执行：连续的 `concurrencySafe: true` 工具自动通过 `Promise.all` 并行执行，遇到有副作用工具（`apply_patch`、`run_shell`、`memory_note`、MCP）先等前一批完成后严格串行执行，同时保持返回 `results` 顺序与模型原始 `output` 一致；`AgentOptions` 新增可选 `maxRounds?: number`（默认 `50`）。
+  - `src/tools/file.ts` 新增 `list_files`（递归列目录，默认深度 3、最多 200 项，自动跳过 `.git`/`node_modules`/`dist`）与 `grep_files`（关键词或正则搜索代码行，跳过二进制与 > 512 KB 文件，最多返回 50 条 `路径:行号: 内容`），并注册进 `src/tools/registry.ts`。
+- 只读调研子代理 `subagent`：
+  - 新增 `src/tools/subagent.ts`：`buildReadOnlySubagentRegistry()` 按白名单构建只读工具表（物理排除 `apply_patch`、`run_shell`、`memory_note`、MCP 与 `subagent` 自身，杜绝写副作用和递归套娃）；`createSubagentTool()` 标记 `concurrencySafe: true`，在独立空上下文 `history = []` 中复用 `ask()`（`maxRounds = 15`），返回 `[subagent 完成 · 轮数 · 工具次数 · in/out tokens · 耗时]` 摘要头与精炼结论。
+  - `src/tools/registry.ts` 与 `src/main.ts` 透传共享 `OpenAI` client 注册 `subagent`；`src/prompt.ts` 补充指导原则（跨多文件调研或并行分析多模块时优先派 `subagent`，读 1~2 个已知文件直接 `read_file`）。
+
+### 学到的 / 设计取舍
+
+- **Subagent 的本质是“上下文隔离 + 工具裁剪”，而不是复杂编排框架**：直接复用已解耦的 `ask()` 递归跑在 `history = []` 的独立上下文里，中间读过的大量源码随子上下文销毁，只把精炼结论回传主代理，既省后续轮次 token 又避免注意力稀释。
+- **并行能力交给调度层，而不是塞进 `subagent` 内部**：通过 `AgentTool.concurrencySafe` 把“连续只读批次并行 + 写操作串行栅栏”统一做在 `loop.ts` 的 `runToolCalls()`，不仅避免了 `apply_patch` 与 `run_shell` 并行踩踏，还让同轮多个 `subagent` / `read_file` 自动并发执行；且现有 `reducer.ts` 已按 `callId` 独立更新工具卡片，TUI 零改动即可展示并行子代理并用 `Ctrl+O` 查看完整报告。
+- **为什么补齐 `list_files` / `grep_files`**：此前仓库只有 `read_file`，探索代码依赖 `run_shell`；补齐这两个纯只读工具后，子代理无需授予 `run_shell` 即可独立完成目录定位与关键词检索，做到真正的物理只读隔离。
+- **清楚当前极简版的边界**：同步只读版刻意不做并发写冲突（需 `git worktree`）、后台异步恢复（需持久化子代理 `conversationId`）与级联 `AbortSignal` 取消，先吃透最核心的上下文隔离与并发调度机制。
+
+### 验证
+
+- `pnpm run typecheck` 与 `pnpm run build` 通过。
+- 隔离脚本实测 `list_files(src/memory)`、`grep_files(scoreRecordsBM25)` 正常跳过 `.git`/`node_modules`/`dist` 并输出准确路径与行号。
+- `runToolCalls()` 时序验证通过：`safeA(80ms) + safeB(60ms) + writeC(30ms) + safeD(20ms)` 实际执行线为 `start:A -> start:B -> end:B -> end:A -> start:C -> end:C -> start:D -> end:D`（总耗时 `134 ms`，输出顺序严格保持 `c1, c2, c3, c4`）。
+- 隔离环境（临时 `CODA_HOME`）+ mock 流式响应验证 `subagent`：确认白名单 6 个只读工具齐全、4 个禁止项（`apply_patch`/`run_shell`/`memory_note`/`subagent`）均不存在；并发派发 2 个 2 轮 `subagent`（单轮模拟 40ms）总耗时 `89 ms`，正确输出轮数/工具/token/耗时统计头与最终调研结论。
+- 尚未在真实大模型对话中长时间实测并发多 `subagent` 的提示词遵循效果与真实 token 节省比例。
+
 ## 2026-12-05
 
 ### Added

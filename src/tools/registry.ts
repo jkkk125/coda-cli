@@ -5,6 +5,7 @@ import { createDeepseekReadUrlTool, createDeepseekWebSearchTool } from './deepse
 import { grepFilesTool, listFilesTool, readFileTool } from './file.ts'
 import { memoryNoteTool, memoryReadTool, memorySearchTool } from './memory.ts'
 import { runShellTool } from './shell.ts'
+import { createSubagentTool } from './subagent.ts'
 import { currentTimeTool } from './time.ts'
 import type { AgentTool } from './types.ts'
 
@@ -15,15 +16,16 @@ export type ToolRegistry = {
   get: (name: string) => AgentTool | undefined
 }
 
-/** 根据当前模型和 API Key 组装本次可用的工具表：本地工具 + MCP 工具 + 按厂商/模型追加的联网工具 */
+/** 根据当前模型和 API Key 组装本次可用的工具表：本地工具 + 只读子代理 + MCP 工具 + 按厂商/模型追加的联网工具 */
 export function buildToolRegistry(options: {
+  client?: OpenAI
   modelName: string
   providerName?: string
   baseUrl?: string
   apiKey: string
   mcpTools: AgentTool[]
 }): ToolRegistry {
-  const { modelName, providerName, baseUrl, apiKey, mcpTools } = options
+  const { client, modelName, providerName, baseUrl, apiKey, mcpTools } = options
   const getApiKey = () => apiKey
 
   // flash 没有服务端联网，用客户端搜索 / 抓取；其余厂商按 presets.ts 能力表决定是否挂 hosted web_search
@@ -45,6 +47,7 @@ export function buildToolRegistry(options: {
     memoryNoteTool,
     memoryReadTool,
     memorySearchTool,
+    ...(client ? [createSubagentTool({ client, model: modelName })] : []),
     ...mcpTools,
     ...(isDeepseekFlash
       ? [createDeepseekWebSearchTool(getApiKey), createDeepseekReadUrlTool(getApiKey)]

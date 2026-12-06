@@ -38,6 +38,7 @@ async function createRuntime(
     baseURL: config.baseUrl,
   })
   const registry = buildToolRegistry({
+    client,
     modelName: config.modelId,
     providerName: config.providerName,
     baseUrl: config.baseUrl,

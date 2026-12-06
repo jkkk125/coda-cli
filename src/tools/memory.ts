@@ -88,6 +88,7 @@ export const memoryNoteTool = defineFunctionTool({
 export const memoryReadTool = defineFunctionTool({
   name: 'memory_read',
   description: '读取一条长期记忆的完整正文。请传入索引或 memory_search 中给出的 scope、bucket 和 file。',
+  concurrencySafe: true,
   parameters: z.object({
     scope: z.enum(MEMORY_SCOPES).describe('作用域：global 或 project'),
     bucket: z.enum(MEMORY_BUCKETS).describe('来源桶：entries（已整理）或 inbox（待整理）'),
@@ -147,6 +148,7 @@ export const memorySearchTool = defineFunctionTool({
     '适用场景：系统提示末尾提示“另有较冷记忆未列出”，或你想确认之前是否记录过某个主题/决策/偏好。',
     '命中后再调用 memory_read 读取需要的完整正文。',
   ].join('\n'),
+  concurrencySafe: true,
   parameters: z.object({
     query: z.string().describe('搜索查询，支持自然语言语义描述或关键词，例如 "数据库表结构怎么升级" 或 "prompt cache"'),
     scope: z.enum(MEMORY_SCOPES).nullable().describe('可选作用域过滤：global、project，传 null 表示同时搜索两者'),

@@ -9,6 +9,8 @@ export type AgentOptions = {
   model: string
   instructions: string
   registry: ToolRegistry
+  /** 最大工具循环轮数（主代理默认 50，子代理可收紧如 15 以控成本） */
+  maxRounds?: number
   /** 循环通过它对外通知进展；循环自己不打印、不落库 */
   onEvent: (event: AgentEvent) => void
 }
@@ -18,8 +20,43 @@ export type AskResponse = {
   items: OpenAI.Responses.ResponseInputItem[]
 }
 
-/** 执行一轮响应里的全部工具调用，返回要追加到上下文的 output item */
-async function runToolCalls(
+type ExecutableToolCall =
+  | OpenAI.Responses.ResponseFunctionToolCall
+  | OpenAI.Responses.ResponseCustomToolCall
+
+/** 执行单个工具调用，发射 tool_start / tool_end 事件并返回对应的 output item */
+async function executeSingleToolCall(
+  call: ExecutableToolCall,
+  registry: ToolRegistry,
+  onEvent: (event: AgentEvent) => void,
+  serverToolUse: ServerToolUse,
+): Promise<OpenAI.Responses.ResponseInputItem> {
+  onEvent({ type: 'tool_start', call })
+  let result: string
+  try {
+    const tool = registry.get(call.name)
+    if (!tool) throw new Error('未知工具')
+    // 先解析参数：参数非法时请求根本没发出去，不应计数
+    const input = call.type === 'function_call' ? JSON.parse(call.arguments) : call.input
+    if (tool.usageKey) serverToolUse[tool.usageKey]++
+    result = await tool.execute(input)
+  } catch (e) {
+    result = `${call.name} 调用失败: ${(e as Error).message}`
+  }
+
+  onEvent({ type: 'tool_end', call, output: result })
+  return call.type === 'function_call'
+    ? { type: 'function_call_output', call_id: call.call_id, output: result }
+    : { type: 'custom_tool_call_output', call_id: call.call_id, output: result }
+}
+
+/**
+ * 执行一轮响应里的全部工具调用（分批并发安全调度）：
+ * - 连续的 concurrencySafe 工具（只读工具、只读 subagent）聚成一批通过 Promise.all 并行执行；
+ * - 遇到有副作用的工具（写文件、run_shell 等），等前一批完成后严格串行执行；
+ * - 返回的 results 严格保持模型原始 output 顺序。
+ */
+export async function runToolCalls(
   output: OpenAI.Responses.ResponseOutputItem[],
   registry: ToolRegistry,
   onEvent: (event: AgentEvent) => void,
@@ -33,30 +70,32 @@ async function runToolCalls(
     tool_image_search: 0,
   }
 
-  // 按模型输出的顺序逐个执行；function 和 custom 两种调用只在入参和回传的 item 类型上有区别
-  for (const call of output) {
-    if (call.type !== 'function_call' && call.type !== 'custom_tool_call') continue
+  const calls = output.filter(
+    (item): item is ExecutableToolCall =>
+      item.type === 'function_call' || item.type === 'custom_tool_call',
+  )
 
-    onEvent({ type: 'tool_start', call })
-    let result: string
-    try {
-      const tool = registry.get(call.name)
-      if (!tool) throw new Error('未知工具')
-      // 先解析参数：参数非法时请求根本没发出去，不应计数
-      const input = call.type === 'function_call' ? JSON.parse(call.arguments) : call.input
-      if (tool.usageKey) server_tool_use[tool.usageKey]++
-      result = await tool.execute(input)
-    } catch (e) {
-      result = `${call.name} 调用失败: ${(e as Error).message}`
-    }
-
-    onEvent({ type: 'tool_end', call, output: result })
-    results.push(
-      call.type === 'function_call'
-        ? { type: 'function_call_output', call_id: call.call_id, output: result }
-        : { type: 'custom_tool_call_output', call_id: call.call_id, output: result },
+  let parallelBatch: ExecutableToolCall[] = []
+  const flushParallelBatch = async () => {
+    if (parallelBatch.length === 0) return
+    const batch = parallelBatch
+    parallelBatch = []
+    const batchResults = await Promise.all(
+      batch.map((call) => executeSingleToolCall(call, registry, onEvent, server_tool_use)),
     )
+    results.push(...batchResults)
   }
+
+  for (const call of calls) {
+    const isSafe = registry.get(call.name)?.concurrencySafe === true
+    if (isSafe) {
+      parallelBatch.push(call)
+      continue
+    }
+    await flushParallelBatch()
+    results.push(await executeSingleToolCall(call, registry, onEvent, server_tool_use))
+  }
+  await flushParallelBatch()
 
   return { results, server_tool_use }
 }
@@ -69,7 +108,7 @@ async function runToolCalls(
 export async function ask(
   question: string,
   history: OpenAI.Responses.ResponseInput,
-  { client, model, instructions, registry, onEvent }: AgentOptions,
+  { client, model, instructions, registry, maxRounds, onEvent }: AgentOptions,
 ): Promise<AskResponse> {
   const tools = registry.specs
   // 唯一的上下文状态：本次提问产生的全部 item，input 由它派生
@@ -118,7 +157,7 @@ export async function ask(
     round.usage = { ...round.usage, server_tool_use: extra }
   }
 
-  let maxToolCalls = 50
+  let maxToolCalls = Math.max(1, Math.trunc(maxRounds ?? 50))
 
   while (maxToolCalls--) {
     const input = [...history, ...items]

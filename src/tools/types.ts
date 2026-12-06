@@ -14,6 +14,8 @@ export type AgentTool = {
   execute: (input: unknown) => Promise<string>
   /** 每成功发起一次调用，就给本轮 usage 的对应计数加一 */
   usageKey?: ToolUsageKey
+  /** 是否为纯只读/并发安全工具；连续的 concurrencySafe 工具会在同一轮内通过 Promise.all 并行执行 */
+  concurrencySafe?: boolean
 }
 
 /** 用 zod schema 定义一个 function 工具 */
@@ -23,6 +25,7 @@ export function defineFunctionTool<Parameters extends z.ZodType>(def: {
   parameters: Parameters
   execute: (args: z.infer<Parameters>) => string | Promise<string>
   usageKey?: ToolUsageKey
+  concurrencySafe?: boolean
 }): AgentTool {
   return {
     name: def.name,
@@ -34,5 +37,6 @@ export function defineFunctionTool<Parameters extends z.ZodType>(def: {
     // 参数只做 JSON.parse，不再过一遍 zod 校验；各工具自己在 execute 里检查必要字段
     execute: async (input) => def.execute(input as z.infer<Parameters>),
     usageKey: def.usageKey,
+    concurrencySafe: def.concurrencySafe,
   }
 }

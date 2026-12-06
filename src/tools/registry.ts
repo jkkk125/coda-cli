@@ -2,7 +2,7 @@ import type { OpenAI } from 'openai'
 import { shouldEnableHostedWebSearch } from '../presets.ts'
 import { applyPatchTool } from './apply-patch.ts'
 import { createDeepseekReadUrlTool, createDeepseekWebSearchTool } from './deepseek.ts'
-import { readFileTool } from './file.ts'
+import { grepFilesTool, listFilesTool, readFileTool } from './file.ts'
 import { memoryNoteTool, memoryReadTool, memorySearchTool } from './memory.ts'
 import { runShellTool } from './shell.ts'
 import { currentTimeTool } from './time.ts'
@@ -38,6 +38,8 @@ export function buildToolRegistry(options: {
   const tools: AgentTool[] = [
     currentTimeTool,
     readFileTool,
+    listFilesTool,
+    grepFilesTool,
     runShellTool,
     applyPatchTool,
     memoryNoteTool,

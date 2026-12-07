@@ -2,6 +2,20 @@
 
 按日期倒序，新记录写在最前面。每条记：改了什么、为什么、怎么验证、哪些还没验证。
 
+## 2026-12-07
+
+### Docs
+
+- `AGENTS.md` 与 `README.md` 与代码对齐（只改文档，无代码改动）。此前两份文档停留在 1.2/1.3 阶段，缺失 MCP、只读子代理、向量检索三块能力，且 `AGENTS.md` 里还写着并不存在的 `src/tools/mcp.ts`。
+  - `AGENTS.md`：修正 `src/tools/` 的 MCP 指向为 `src/mcp/` 并补 `file.ts` / `shell.ts` / `subagent.ts` / `deepseek.ts`；`src/memory/` 补齐 `bm25.ts` / `embedding.ts` / `vectorIndex.ts` / `types.ts`；新增 `src/presets.ts`、`src/mcp/`、`DetailOverlay.tsx`、`src/loop.ts` 事件类型与并发调度；新增「数据库与磁盘布局」（7 张表 + `~/.coda/memory/` 目录树）与「长期记忆的数据流」（写入 / 整理触发阈值 / L1 预算 / L3 混合检索与降级）两个小节；「安全与配置」补 Embedding Key 明文入库、`.agents/mcp.json` 与 `.env` 的凭据约定。
+  - `README.md`：删掉错误的「`PgUp`/`PgDn` 翻阅对话历史」（`MultilineInput` 明确忽略这两个键）并修正 `Ctrl+D` 描述，补 `Ctrl+O` / `Ctrl+U` / `Ctrl+A` / `Ctrl+E` / 输入历史；命令表补 `/mcp`、补全 `/model` 与 `/memory` 的真实子命令；新增「内置工具」「内置厂商预设」「接入 MCP Server」「长期记忆与向量检索」四节；数据目录补 `mcp.json`、`input-history.json`、`consolidate.log` 与记忆作用域内部结构。
+- 为什么同步：文档是学习项目的主要入口，`PgUp` 这类不存在的快捷键会直接误导使用；MCP 与混合检索是 1.3~1.5 新增的核心机制，缺文档等于用户和后续对话都发现不了。
+
+### 验证
+
+- 逐条对照 `src/commands/*`、`src/tools/*`、`src/mcp/*`、`src/memory/*`、`src/drizzle/schema.ts`、`src/paths.ts`、`src/presets.ts`、`src/ui/App.tsx` 与 `MultilineInput.tsx` 核对文中出现的命令名、工具名、表名、常量值（`MAX_PROMPT_ENTRIES_PER_SCOPE = 20`、`RRF_K = 60`、`DEFAULT_MIN_VECTOR_SCORE = 0.4`、`AUTO_CONSOLIDATE_MIN_NOTES = 3`、`DEFAULT_MCP_TIMEOUT_MS = 30_000`）与路径。
+- 本次只改 Markdown，未运行 `pnpm run typecheck` / `build`；未实测文档中的 MCP 示例配置能否连上真实的 `@modelcontextprotocol/server-filesystem`。
+
 ## 2026-12-06
 
 ### Added

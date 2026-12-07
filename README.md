@@ -4,7 +4,7 @@
 
 ## 安装与使用
 
-要求 **Node.js `>= 22.5.0`**（依赖内置 `node:sqlite`），支持 macOS、Linux 与 Windows（Windows 下 `run_shell` 自动使用 PowerShell）。
+要求 **Node.js `>= 24`**（依赖内置 `node:sqlite`，构建脚本用 Node 原生类型剥离直接跑 `.ts`），支持 macOS、Linux 与 Windows（Windows 下 `run_shell` 自动使用 PowerShell）。
 
 ```bash
 # 使用 pnpm 全局安装（推荐）

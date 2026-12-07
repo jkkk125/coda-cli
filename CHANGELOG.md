@@ -4,6 +4,14 @@
 
 ## 2026-12-07
 
+### Changed
+
+- 构建脚本改为 Node 原生类型剥离执行的 `scripts/build.ts`（删除 `scripts/build.mjs`）；`package.json` 的 `build` 脚本改为 `node scripts/build.ts`。
+- `engines.node` 从 `>=22.5.0` 统一为 `>=24`（与 CI `.github/workflows/publish.yml` 的 `node-version: '24'` 对齐；Node 24 默认开启 type stripping，无需 `--experimental-strip-types`）。
+- `README.md` / `AGENTS.md` 同步更新 Node 版本要求与构建脚本路径说明。
+- 为什么：构建脚本本身是「跑 tsc 之前」的入口，用 Node 24 直接跑 `.ts` 可避免引入 `tsx`/`esbuild`，同时把文档与引擎约束收成一条线。
+- 验证：`pnpm run build` 通过；`dist/main.js` 保留 shebang 且为 `0o755`；`dist/drizzle/migrations` 已复制。语法仅用可擦除类型注解（无 `enum` / namespace），符合 Node type stripping 限制。
+
 ### Docs
 
 - `AGENTS.md` 与 `README.md` 与代码对齐（只改文档，无代码改动）。此前两份文档停留在 1.2/1.3 阶段，缺失 MCP、只读子代理、向量检索三块能力，且 `AGENTS.md` 里还写着并不存在的 `src/tools/mcp.ts`。

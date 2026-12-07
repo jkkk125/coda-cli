@@ -2,9 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, cpSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const rootDir = resolve(import.meta.dirname, '..')
-const distDir = resolve(rootDir, 'dist')
-const tscBin = resolve(
+const rootDir: string = resolve(import.meta.dirname, '..')
+const distDir: string = resolve(rootDir, 'dist')
+const tscBin: string = resolve(
   rootDir,
   'node_modules',
   '.bin',

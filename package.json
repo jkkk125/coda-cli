@@ -11,7 +11,7 @@
     "!dist/**/*.js.map"
   ],
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=24"
   },
   "publishConfig": {
     "access": "public",
@@ -20,7 +20,7 @@
   "scripts": {
     "dev": "pnpm run build && node dist/main.js",
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.ts",
     "prepublishOnly": "pnpm run typecheck && pnpm run build",
     "test": "echo \"Error: no test specified\" && exit 1"
   },

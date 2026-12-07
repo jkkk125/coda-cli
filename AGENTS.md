@@ -30,7 +30,7 @@
 - `src/tools/`：每个工具一个文件（定义和执行放在一起），`types.ts` 是统一的 `AgentTool` 接口，`registry.ts` 汇总工具并按名分发（`get_current_time`、`read_file`、`list_files`、`grep_files`、`run_shell`、`apply_patch`、`memory_note`、`memory_read`、`memory_search`、`subagent`，再追加 MCP 桥接工具）。`file.ts` 是三个只读检索工具，`shell.ts` 执行命令（Unix `sh -c` / Windows PowerShell），`workspace.ts` 负责相对路径与工作区解析，`apply-patch.ts` + `applyDiff.ts` 是补丁工具与解析器，`subagent.ts` 是只读调研子代理（工具表受限、最多 15 轮），`deepseek.ts` 提供 `deepseek_web_search` / `deepseek_read_url`（仅 `deepseek-flash*` 挂载，直连 `api.deepseek.com`，与 hosted `web_search` 互斥）。
 - `src/mcp/`：MCP 客户端集成。`config.ts` 解析 Claude Code 兼容的 `mcpServers`（stdio/http、`disabled`、`timeoutMs`、建连前展开 `${VAR}`，查项目 `.env` → `process.env`）；`manager.ts` 是进程级 `McpManager`（并发连接、故障隔离、保留每 Server 最近 50 行 stderr）；`bridge.ts` 把已连接 Server 的工具桥接成 `mcp__<server>__<tool>`；`types.ts` 放配置与快照类型。
 - `src/drizzle/`：SQLite 连接（通过 `drizzle-orm/node-sqlite` 使用 Node 内置 `node:sqlite`，启动时自动执行幂等迁移）、`schema.ts` 中的表定义，以及 `migrations/` 下的 SQL 迁移文件。
-- `scripts/build.mjs` & `tsconfig.build.json`：发布构建脚本（清理 `dist/` → `tsc` 编译并自动将相对导入 `.ts` 改写为 `.js` → 复制 `drizzle/migrations` → 为 `dist/main.js` 赋可执行权限）。
+- `scripts/build.ts` & `tsconfig.build.json`：发布构建脚本（Node 24 原生类型剥离直接执行；清理 `dist/` → `tsc` 编译并自动将相对导入 `.ts` 改写为 `.js` → 复制 `drizzle/migrations` → 为 `dist/main.js` 赋可执行权限）。
 
 仓库没有专门的测试目录。
 
@@ -67,12 +67,12 @@ memory/
 
 ## 构建、测试与开发命令
 
-使用 pnpm 作为包管理器，运行环境要求 Node.js `>= 22.5.0`。
+使用 pnpm 作为包管理器，运行环境要求 Node.js `>= 24`。
 
 - `pnpm install`：安装依赖。
 - `pnpm run dev`：编译 `src/` 到 `dist/` 并启动本地交互式 TUI（因含 `.tsx` 组件，不能直接 `node src/main.ts`）。
 - `pnpm run typecheck`：仅做类型检查（`tsc --noEmit`），不输出文件。
-- `pnpm run build`：执行 `scripts/build.mjs`，编译 `src/` 到 `dist/` 并拷贝 Drizzle SQL 迁移。
+- `pnpm run build`：执行 `scripts/build.ts`（Node 原生类型剥离），编译 `src/` 到 `dist/` 并拷贝 Drizzle SQL 迁移。
 - `pnpm pack` / `pnpm publish --dry-run`：本地检查发布 tarball 内容与构建钩子（`prepublishOnly` 会自动先跑 `typecheck` 和 `build`）。
 - `pnpm exec drizzle-kit generate`：根据 `src/drizzle/schema.ts` 变更生成迁移，供人工审阅。
 - `pnpm exec drizzle-kit migrate`：把迁移应用到当前 `getDbPath()` 指向的数据库；执行前先确认目标库（可用 `CODA_HOME` 隔离）。

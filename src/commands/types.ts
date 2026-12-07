@@ -111,6 +111,15 @@ export type CommandContext = {
   ui: CommandUI
   getSessionId: () => string | undefined
   setSessionId: (sessionId: string | undefined, sessionName?: string) => void
+  /**
+   * 用目标会话的持久化历史重建对话区（清屏重绘），供 /session 切换后回放。
+   * 由 TUI 实现；非 TUI 环境省略时，命令只提示切换成功。
+   */
+  replaySessionHistory?: (
+    sessionId: string,
+    sessionName: string | null,
+    items: OpenAI.Responses.ResponseInputItem[],
+  ) => void
   getRuntime: () => AgentRuntime | null
   reloadRuntime: () => Promise<void>
 }

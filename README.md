@@ -42,7 +42,7 @@ coda
 | 命令 | 说明 |
 | :--- | :--- |
 | `/model` | 管理供应商与模型配置（`add` / `use [别名]` / `rm` / `provider`，无参 `/model use` 弹出模型选择器） |
-| `/session` | 查看当前会话，或 `/session <uuid>` 切换到历史会话 |
+| `/session` | 查看并切换历史会话（切换后清屏回放该会话最近 10 轮历史）：无参弹出列表选择器（`↑↓` 选择、`Enter` 直接切换），`/session ls [条数]` 打印含完整 id 的列表便于复制，`/session <uuid>` 直接切换 |
 | `/context` | 查看当前模型、上下文消息构成与最近一轮 token 统计 |
 | `/compact [关注点]` | 手动压缩当前会话上下文 |
 | `/memory` | 查看、搜索、删除、整理长期记忆及后台日志（`list` / `show` / `search` / `rm` / `consolidate` / `log`） |

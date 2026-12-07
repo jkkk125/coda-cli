@@ -6,10 +6,12 @@ import {
   useApp,
   useBoxMetrics,
   useInput,
+  useStdout,
   useWindowSize,
   type DOMElement,
   type TextProps,
 } from 'ink'
+import type { OpenAI } from 'openai'
 import { dispatchCommand, getAllCommands } from '../commands/index.ts'
 import type {
   AgentRuntime,
@@ -29,6 +31,7 @@ import {
   loadHistory,
   saveTurn,
 } from '../session.ts'
+import { buildHistoryEntries } from './history.ts'
 import { createActiveTurn, reduceAgentEvent } from './reducer.ts'
 import { appendInputHistory, loadInputHistory } from './inputHistory.ts'
 import type {
@@ -250,6 +253,7 @@ export function App({
 }: AppProps) {
   const { exit } = useApp()
   const { columns, rows } = useWindowSize()
+  const { stdout } = useStdout()
   const nextIdRef = useRef(1)
   const makeId = useCallback((prefix: string) => `${prefix}-${nextIdRef.current++}`, [])
 
@@ -272,6 +276,9 @@ export function App({
   const [mcpSummary, setMcpSummary] = useState<McpManagerSummary>(() => mcpManager.getSummary())
   // 输入历史由 App 持有（而非 MultilineInput 内部），避免弹窗切出卸载输入框时丢失
   const [inputHistory, setInputHistory] = useState<string[]>(() => loadInputHistory())
+
+  // 切换会话回放历史时递增，强制 <Static> 重新挂载并从第 0 条重新渲染
+  const [staticKey, setStaticKey] = useState(0)
 
   const [staticEntries, setStaticEntries] = useState<StaticEntry[]>(() => [
     {
@@ -327,6 +334,64 @@ export function App({
       appendNotice('plain', resolvedContent || '（空内容）')
     },
     [appendNotice],
+  )
+
+  /**
+   * 切换会话后重建对话区（方案 B：真正“打开”旧会话）：
+   * 1. 把持久化 item 归约成 HistoryEntry，并把工具完整输出/思考过程注册进 Ctrl+O 详情覆层；
+   * 2. 主动清屏——<Static> 的历史一旦写入就沉淀在终端 scrollback 里，Ink 不会回收，
+   *    主屏幕模式下必须用 CSI 3J 才能连 scrollback 一起清掉；
+   * 3. 换 <Static> 的 key 让它重新挂载，否则它记得“已渲染到第 N 条”，新历史一条都不会画出来。
+   */
+  const replaySessionHistory = useCallback(
+    (
+      sessionId: string,
+      sessionName: string | null,
+      items: OpenAI.Responses.ResponseInputItem[],
+    ) => {
+      const { entries, totalTurns, omittedTurns } = buildHistoryEntries(items)
+
+      const detailInputs: DetailItemInput[] = []
+      let lastQuestion = ''
+      for (const entry of entries) {
+        if (entry.kind === 'user') {
+          lastQuestion = summarizeInline(entry.text, 48)
+        } else if (entry.kind === 'assistant_turn') {
+          detailInputs.push(...extractTurnDetails(entry.blocks, lastQuestion))
+        }
+      }
+      registerDetails(detailInputs)
+
+      const replayedTurns = totalTurns - omittedTurns
+      const replayLine = totalTurns === 0
+        ? '该会话还没有历史消息'
+        : omittedTurns > 0
+          ? `回放最近 ${replayedTurns} 轮对话（更早的 ${omittedTurns} 轮已省略，共 ${totalTurns} 轮）`
+          : `回放全部 ${replayedTurns} 轮对话`
+
+      stdout.write('\x1b[2J\x1b[3J\x1b[H')
+      setStaticKey((prev) => prev + 1)
+      setStaticEntries([
+        {
+          kind: 'welcome',
+          id: 'welcome',
+          version,
+          modelLabel: formatModelLabel(runtimeRef.current),
+          cwd,
+        },
+        {
+          kind: 'notice',
+          id: 'replay-header',
+          level: 'info',
+          text: [
+            `已切换到会话：${sessionName ?? '（未命名会话）'} · ${sessionId}`,
+            replayLine,
+          ].join('\n'),
+        },
+        ...entries,
+      ])
+    },
+    [cwd, registerDetails, stdout, version],
   )
 
   const reloadRuntime = useCallback(async () => {
@@ -455,9 +520,10 @@ export function App({
         })
         .catch(() => {})
     },
+    replaySessionHistory,
     getRuntime: () => runtimeRef.current,
     reloadRuntime,
-  }), [commandUI, reloadRuntime])
+  }), [commandUI, reloadRuntime, replaySessionHistory])
 
   const commands = useMemo(() => getAllCommands(), [])
   const isBusy = activeTurn !== null || taskLabel !== null || pendingInteraction !== null || mcpPanelOpen || detailOverlayOpen
@@ -596,7 +662,7 @@ export function App({
 
   return (
     <Box flexDirection="column" width={columns}>
-      <Static items={staticEntries}>
+      <Static key={staticKey} items={staticEntries}>
         {(item) => <StaticItemView key={item.id} item={item} columns={columns} />}
       </Static>
 

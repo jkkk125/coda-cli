@@ -6,6 +6,16 @@
 
 ### Added
 
+- 切换会话时**回放该会话历史**（真正“打开”旧会话，而不只是换 `sessionId`）：
+  - 新增 `src/ui/history.ts`：纯函数 `buildHistoryEntries()` 把 `agent_messages.item`（OpenAI Responses 原生 item）还原成 TUI 的 `HistoryEntry`——`message` role=user 开启新一轮、assistant 变正文块、`function_call` / `custom_tool_call` 按 `call_id` 与 `*_output` 配对成工具卡片、`reasoning` 还原折叠思考块、`web_search_call` 还原 hosted 卡片、`developer`（只可能是 `/compact` 摘要）转一条压缩提示；输出截断沿用 `buildToolOutputPreview()`，但历史模式只保留**单行**预览，完整正文留给 `fullOutput`。
+  - `src/commands/types.ts` 的 `CommandContext` 新增可选 `replaySessionHistory(sessionId, name, items)`；`/session` 切换成功后调用它，把**同一份** `loadHistory()` 结果交给 TUI（与模型上下文同源，不会把已压缩的旧消息复活）。
+  - `src/ui/App.tsx` 实现回放：先把工具完整输出/思考注册进 Ctrl+O 详情覆层（复用 `extractTurnDetails()`），再 `stdout.write('\x1b[2J\x1b[3J\x1b[H')` 清屏（主屏幕模式下 `<Static>` 的历史已沉淀进 scrollback，只有 CSI 3J 能清掉），最后给 `<Static>` 递增 `key` 强制重新挂载——否则它记得“已渲染到第 N 条”，新历史一条都画不出来。
+  - 回放默认只展示最近 10 轮用户提问（`DEFAULT_REPLAY_TURNS`），省略的轮数在回放头里说明；回放头同时打印会话名与完整 id。
+- `/session` 增加会话列表查看与一键切换：
+  - `src/session.ts` 新增 `listSessions({ limit })` 与 `SessionSummary`：按 `updated_at` 倒序取最近 N 个会话，并用一次 `group by` 批量统计 `agent_messages` 条数，避免逐会话查库的 N+1。
+  - `src/commands/session.ts` 无参 `/session` 改为弹出交互式选择器（`ctx.ui.select`）：当前会话带 `[当前]` 徽章并默认高亮，`Enter` 直接切换、`Esc` 取消；切换逻辑抽成 `switchSession()`，仍保持“先 `getSessionInfo` + `loadHistory` 校验成功才替换 `sessionId`”的旧保证。
+  - 选择器底部提供「≡ 打印完整会话列表」动作项，配合 `/session ls [条数]` 把带**完整 uuid** 的列表打印进 `<Static>` 对话区，可用终端左键拖选复制；每行附更新时间与消息条数。
+  - `/session <id>` 直接切换的行为与输出保持不变；重复选中当前会话时只提示不再重载。
 - 工具调用并发安全调度与只读代码探索工具：
   - `src/tools/types.ts` 为 `AgentTool` 与 `defineFunctionTool` 新增可选标记 `concurrencySafe?: boolean`（默认 `false` 保守串行），已为全部纯只读工具（`read_file`、`list_files`、`grep_files`、`get_current_time`、`memory_read`、`memory_search`、`subagent`）标注 `concurrencySafe: true`。
   - `src/loop.ts` 的 `runToolCalls()` 改为按顺序分批执行：连续的 `concurrencySafe: true` 工具自动通过 `Promise.all` 并行执行，遇到有副作用工具（`apply_patch`、`run_shell`、`memory_note`、MCP）先等前一批完成后严格串行执行，同时保持返回 `results` 顺序与模型原始 `output` 一致；`AgentOptions` 新增可选 `maxRounds?: number`（默认 `50`）。
@@ -24,6 +34,10 @@
 ### 验证
 
 - `pnpm run typecheck` 与 `pnpm run build` 通过。
+- 假 stdin/stdout 挂载真实 `App` 端到端冒烟：输入 `/session <id>` 后捕获到 `\x1b[2J\x1b[3J\x1b[H` 清屏序列、回放头、目标会话用户首句、`✔ list_files (1080 字符)` 工具卡片、`💭 已思考（429 字 · Ctrl+O 查看全文）`、助手正文与状态栏会话名变化；连续切换两次各触发一次清屏且内容正确，无旧历史残留。
+- 真实库 4 个会话 + 构造 item 验证 `buildHistoryEntries()`：155 条 item → 3 轮 6 条 entry（56 个工具卡片全部按 `call_id` 配对到输出、34 个思考块、6 段正文）；`maxTurns: 2` 正确省略更早轮次；空历史返回空 entries；`/compact` 摘要、孤立 `*_output`、`web_search_call` 均按预期处理。
+- 用 `dist/session.js` 直接查询真实 `~/.coda/coda.db`：`listSessions({ limit: 5 })` 返回 `total: 29`、最近 5 条按 `updated_at` 正确倒序，消息条数（65 / 11 / 21 / 77 / 30）与 `agent_messages` 实际行数吻合。
+- 尚未在 TUI 中逐项实测选择器的键盘交互与窄窗口下的滚动表现（沿用现有 `PromptOverlay` 的成熟实现，预期无差异）。
 - 隔离脚本实测 `list_files(src/memory)`、`grep_files(scoreRecordsBM25)` 正常跳过 `.git`/`node_modules`/`dist` 并输出准确路径与行号。
 - `runToolCalls()` 时序验证通过：`safeA(80ms) + safeB(60ms) + writeC(30ms) + safeD(20ms)` 实际执行线为 `start:A -> start:B -> end:B -> end:A -> start:C -> end:C -> start:D -> end:D`（总耗时 `134 ms`，输出顺序严格保持 `c1, c2, c3, c4`）。
 - 隔离环境（临时 `CODA_HOME`）+ mock 流式响应验证 `subagent`：确认白名单 6 个只读工具齐全、4 个禁止项（`apply_patch`/`run_shell`/`memory_note`/`subagent`）均不存在；并发派发 2 个 2 轮 `subagent`（单轮模拟 40ms）总耗时 `89 ms`，正确输出轮数/工具/token/耗时统计头与最终调研结论。

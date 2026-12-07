@@ -1,5 +1,5 @@
 import type { OpenAI } from 'openai'
-import { and, asc, desc, eq, gte, max } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, max } from 'drizzle-orm'
 import { get } from 'lodash-es'
 import { db } from './drizzle/index.ts'
 import { agent_sessions, agent_messages, agent_usage } from './drizzle/schema.ts'
@@ -49,6 +49,60 @@ export async function getSessionInfo(sessionId: string) {
 
   return session[0]
 
+}
+
+/** 会话列表项：展示用的元信息，不含消息正文 */
+export type SessionSummary = {
+  id: string
+  name: string | null
+  created_at: Date
+  updated_at: Date
+  messageCount: number
+}
+
+/**
+ * 按最近更新倒序列出会话（供 /session 选择器与 `/session ls` 使用）。
+ * 消息条数用一次 group by 批量统计，避免逐个会话再查库（N+1）。
+ */
+export async function listSessions(options?: { limit?: number }): Promise<{
+  total: number
+  sessions: SessionSummary[]
+}> {
+  const limit = options?.limit ?? 20
+
+  const totalRow = await db.select({ total: count() }).from(agent_sessions)
+  const rows = await db
+    .select({
+      id: agent_sessions.id,
+      name: agent_sessions.name,
+      created_at: agent_sessions.created_at,
+      updated_at: agent_sessions.updated_at,
+    })
+    .from(agent_sessions)
+    .orderBy(desc(agent_sessions.updated_at))
+    .limit(limit)
+
+  if (rows.length === 0) {
+    return { total: Number(totalRow[0]?.total ?? 0), sessions: [] }
+  }
+
+  const counts = await db
+    .select({
+      session_id: agent_messages.session_id,
+      total: count(),
+    })
+    .from(agent_messages)
+    .groupBy(agent_messages.session_id)
+
+  const countBySession = new Map(counts.map(v => [v.session_id, Number(v.total)]))
+
+  return {
+    total: Number(totalRow[0]?.total ?? 0),
+    sessions: rows.map(row => ({
+      ...row,
+      messageCount: countBySession.get(row.id) ?? 0,
+    })),
+  }
 }
 
 /**
